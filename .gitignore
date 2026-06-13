@@ -1,0 +1,9 @@
+config.local.json
+.env
+*.credentials.json
+*service-account*.json
+application_default_credentials.json
+house_price/data/
+data/
+**/__pycache__/
+*.pyc
