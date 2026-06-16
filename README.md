@@ -1,13 +1,13 @@
 # 內政部實價登錄更新 Google Sheet 操作 prompt
 
-這份文件整理使用 `lvr-land-vendor-sheet` skill 更新最新一期內政部實價登錄資料的操作流程。適合剛下載專案的人照著使用。
+這份文件整理使用 `lvr-land-vendor-sheet` skill 更新最新一期內政部實價登錄資料的操作流程。
 
 ## 1. 先取得 Google Sheet 的 spreadsheet ID
 
 打開目標 Google Sheet，網址通常長這樣：
 
 ```text
-https://docs.google.com/spreadsheets/d/<SPREADSHEET_ID>/edit?gid=2129313884#gid=2129313884
+https://docs.google.com/spreadsheets/d/<SPREADSHEET_ID>/
 ```
 
 `/d/` 和 `/edit` 中間那段就是 spreadsheet ID。
@@ -15,7 +15,7 @@ https://docs.google.com/spreadsheets/d/<SPREADSHEET_ID>/edit?gid=2129313884#gid=
 範例：
 
 ```text
-https://docs.google.com/spreadsheets/d/1VeE6YxxSJk3Ltx2-O_TAsbKdfMmUhaIaYMuZbFtY6FI/edit?gid=2129313884#gid=2129313884
+https://docs.google.com/spreadsheets/d/1VeE6YxxSJk3Ltx2-O_TAsbKdfMmUhaIaYMuZbFtY6FI/
 ```
 
 spreadsheet ID 是：
@@ -33,7 +33,7 @@ spreadsheet ID 是：
 
 ## 2. 先執行 dry-run，不要寫入
 
-把下面 prompt 貼給 Codex，記得把 `<SPREADSHEET_ID>` 換成你的目標 spreadsheet ID。
+把下面 prompt 貼給 Claude Code/Codex，記得把 `<SPREADSHEET_ID>` 換成你的目標 spreadsheet ID。
 
 ```text
 請使用 skill，更新最新一期內政部實價登錄資料，spread id 為 <SPREADSHEET_ID>。
@@ -73,7 +73,7 @@ dry-run 不應該寫入 Google Sheet。
 
 ## 3. 檢查 dry-run 回報
 
-確認 Codex 回報中至少有這幾項：
+確認 Claude Code/Codex 回報中至少有這幾項：
 
 ```text
 本地新增資料筆數：<N>
@@ -92,7 +92,7 @@ Target range: Data!C2:T<end>
 
 ## 4. 確認後才寫入
 
-dry-run 沒問題後，再回覆 Codex：
+dry-run 沒問題後，再回覆 Claude Code/Codex：
 
 ```text
 可寫入資料
@@ -104,7 +104,7 @@ dry-run 沒問題後，再回覆 Codex：
 確認，請寫入 Google Sheet
 ```
 
-Codex 寫入時應該做：
+Claude Code/Codex 寫入時應該做：
 
 - 只在 `Data!C:T` 第 2 列插入新資料
 - 不插入整列
@@ -114,7 +114,7 @@ Codex 寫入時應該做：
 
 ## 5. 寫入後應看到的回報
 
-寫入完成後，Codex 應該回報類似：
+寫入完成後，Claude Code/Codex 應該回報類似：
 
 ```text
 已寫入完成。
@@ -131,12 +131,3 @@ Codex 寫入時應該做：
 - 沒有寫入 Progress
 - 沒有插入整列，只操作 Data!C:T
 ```
-
-## 6. 常見注意事項
-
-- 一定要確認 spreadsheet ID 是正確的，不要只看檔名。
-- 同一份資料可能存在於不同測試表或副本，spreadsheet ID 不同就是不同檔。
-- 如果 `縣市`、`行政區`、`交易年月`、`單價`、`面積`、`樓層`、`樓高` 是空的，通常代表公式錨點 `Data!A2:B2` 或 `Data!U2:Y2` 壞掉或被清掉。
-- 寫入前一定先 dry-run。
-- dry-run 回報後要人工確認，再讓 Codex 寫入。
-
