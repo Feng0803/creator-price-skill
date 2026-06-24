@@ -10,8 +10,9 @@ from pathlib import Path
 from typing import Any
 
 from lvr_detail_client import (
+    CITY_CODE_BY_CITY_NAME,
     MoiQueryPriceClient,
-    TAIPEI_TOWN_CODE_BY_NAME,
+    TOWN_CODE_BY_CITY_AND_NAME,
     find_detail_match,
     make_sale_query_payload,
     parse_vendor_roc_date,
@@ -48,14 +49,16 @@ def save_cache(path: Path, cache: dict[str, list[dict[str, Any]]]) -> None:
     path.write_text(json.dumps(cache, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def group_key(row: dict[str, Any]) -> tuple[str, str, str] | None:
+def group_key(row: dict[str, Any]) -> tuple[str, str, str, str] | None:
+    city_name = str(row.get("縣市", "") or "").strip()
+    city_code = CITY_CODE_BY_CITY_NAME.get(city_name)
     district = str(row.get("行政區", "") or "").strip()
-    town_code = TAIPEI_TOWN_CODE_BY_NAME.get(district)
+    town_code = TOWN_CODE_BY_CITY_AND_NAME.get(city_code or "", {}).get(district)
     month = row_month(row.get("交易年月") or row.get("交易日期"))
-    if not town_code or not month:
+    if not city_code or not town_code or not month:
         return None
     roc_year, roc_month = month
-    return town_code, roc_year, str(int(roc_month))
+    return city_code, town_code, roc_year, str(int(roc_month))
 
 
 def date_key(value: Any) -> tuple[int, int, int] | None:
@@ -107,7 +110,7 @@ def query_group(
     *,
     client: MoiQueryPriceClient,
     cache: dict[str, list[dict[str, Any]]],
-    key: tuple[str, str, str],
+    key: tuple[str, str, str, str],
     source_rows: list[dict[str, Any]],
     ptype: str,
     refresh: bool,
@@ -124,9 +127,9 @@ def query_group(
     else:
         return cached_rows, "hit"
 
-    town_code, roc_year, roc_month = key
+    city_code, town_code, roc_year, roc_month = key
     payload = make_sale_query_payload(
-        city_code="A",
+        city_code=city_code,
         town_code=town_code,
         roc_year=roc_year,
         start_month=roc_month,
@@ -157,7 +160,7 @@ def run(args: argparse.Namespace) -> int:
         raise ValueError(f"Input CSV is missing {RATIO_HEADER!r}: {input_path}")
 
     cache = load_cache(cache_path)
-    grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
+    grouped: dict[tuple[str, str, str, str], list[dict[str, Any]]] = defaultdict(list)
     skipped_no_group: list[dict[str, Any]] = []
     for row in rows:
         key = group_key(row)

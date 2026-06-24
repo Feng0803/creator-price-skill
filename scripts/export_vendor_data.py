@@ -57,7 +57,28 @@ VENDOR_HEADERS = [
 
 CITY_NAME_BY_CODE = {
     "A": "台北市",
+    "F": "新北市",
+    "H": "桃園市",
+    "O": "新竹市",
+    "J": "新竹縣",
+    "B": "台中市",
+    "D": "台南市",
+    "E": "高雄市",
 }
+
+CITY_NAME_VARIANTS = (
+    "臺北市",
+    "台北市",
+    "新北市",
+    "桃園市",
+    "新竹市",
+    "新竹縣",
+    "臺中市",
+    "台中市",
+    "臺南市",
+    "台南市",
+    "高雄市",
+)
 
 PROJECT_NAME_ALIASES = {
     "吉祥?如藝": "吉祥・如藝",
@@ -146,7 +167,7 @@ def parse_floor(value: str) -> str:
 
 def normalize_address(value: str) -> str:
     address = str(value or "").strip()
-    for city in ("臺北市", "台北市"):
+    for city in CITY_NAME_VARIANTS:
         if address.startswith(city):
             return address[len(city) :]
     return address
@@ -240,6 +261,9 @@ def transform_record(record: dict[str, Any]) -> dict[str, Any]:
 
 def load_existing_rows(workbook_path: Path, sheet_name: str) -> list[dict[str, Any]]:
     workbook = openpyxl.load_workbook(workbook_path, read_only=True, data_only=True)
+    if sheet_name not in workbook.sheetnames:
+        print(f"Vendor workbook sheet not found, treating existing rows as empty: {sheet_name}")
+        return []
     worksheet = workbook[sheet_name]
     rows = worksheet.iter_rows(values_only=True)
     headers = [str(value) if value is not None else "" for value in next(rows)]
@@ -393,7 +417,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="JSON report output. Defaults to <data-dir>/processed/vendor_update_report.json.",
     )
     parser.add_argument("--sheet", default="Data")
-    parser.add_argument("--city-code", default="A", help="MOI city code. A = Taipei City.")
+    parser.add_argument(
+        "--city-code",
+        default="A",
+        help="MOI city code. Supported detail tabs: A=台北市, F=新北市, H=桃園市, O=新竹市, J=新竹縣, B=台中市, D=台南市, E=高雄市.",
+    )
     parser.add_argument("--kind", default="b", help="LVR data kind. b = pre-sale.")
     return parser
 

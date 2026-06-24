@@ -13,20 +13,22 @@ from typing import Any
 DEFAULT_DATA_DIR = "house_price/data"
 DEFAULT_SPREADSHEET_ID = os.environ.get("LVR_VENDOR_SPREADSHEET_ID", "")
 SPREADSHEET_ID = DEFAULT_SPREADSHEET_ID
-DATA_SHEET = "Data"
+DEFAULT_DATA_SHEET = "Data"
+DEFAULT_CITY_NAME = "台北市"
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 TOP_INSERT_START_ROW = 2
 FORMULA_ANCHOR_ROW_INDEX = TOP_INSERT_START_ROW - 1
 
-DATA_ARRAY_FORMULAS = {
-    "A2": '=ARRAYFORMULA(IF(E2:E<>"","台北市",""))',
-    "B2": '=ARRAYFORMULA(IF(C2:C<>"",LEFT(C2:C, FIND("區",C2)),""))',
-    "U2": '=ARRAYFORMULA(IF(E2:E<>"",TO_PURE_NUMBER(LEFT(REGEXREPLACE(RIGHT(F2:F,9),"[^0-9]",""),5)),""))',
-    "V2": '=ARRAYFORMULA(IF(E2:E<>"",IF(H2:H<>0,H2:H,(G2:G-P2:P)/I2:I),""))',
-    "W2": '=ARRAYFORMULA(IF(E2:E<>"",(G2:G-P2:P)/V2:V))',
-    "X2": '=ARRAYFORMULA(IF(E2:E<>"",LEFT(L2:L, FIND("/",L2:L)-1),""))',
-    "Y2": '=ARRAYFORMULA(IF(E2:E<>"",RIGHT(L2:L, LEN(L2:L)-FIND("/",L2:L)),""))',
-}
+def data_array_formulas(city_name: str) -> dict[str, str]:
+    return {
+        "A2": f'=ARRAYFORMULA(IF(E2:E<>"","{city_name}",""))',
+        "B2": '=ARRAYFORMULA(IF(C2:C<>"",IFERROR(REGEXEXTRACT(C2:C,"^.*?[區市鎮鄉]"),""),""))',
+        "U2": '=ARRAYFORMULA(IF(E2:E<>"",TO_PURE_NUMBER(LEFT(REGEXREPLACE(RIGHT(F2:F,9),"[^0-9]",""),5)),""))',
+        "V2": '=ARRAYFORMULA(IF(E2:E<>"",IF(H2:H<>0,H2:H,(G2:G-P2:P)/I2:I),""))',
+        "W2": '=ARRAYFORMULA(IF(E2:E<>"",(G2:G-P2:P)/V2:V,""))',
+        "X2": '=ARRAYFORMULA(IF(E2:E<>"",LEFT(L2:L, FIND("/",L2:L)-1),""))',
+        "Y2": '=ARRAYFORMULA(IF(E2:E<>"",RIGHT(L2:L, LEN(L2:L)-FIND("/",L2:L)),""))',
+    }
 
 VENDOR_HEADERS = [
     "縣市",
@@ -153,7 +155,7 @@ def rows_to_values(rows: list[dict[str, str]]) -> list[list[str]]:
     return [[row.get(header, "") for header in WRITABLE_HEADERS] for row in rows]
 
 
-def build_report(rows: list[dict[str, str]], input_path: Path, target_start_row: int) -> dict[str, Any]:
+def build_report(rows: list[dict[str, str]], input_path: Path, target_sheet: str, target_start_row: int) -> dict[str, Any]:
     missing_headers = [header for header in WRITABLE_HEADERS if rows and header not in rows[0]]
     candidate_rows = [row for row in rows if has_any_writable_value(row)]
     valid_rows = valid_payload_rows(candidate_rows)
@@ -180,7 +182,8 @@ def build_report(rows: list[dict[str, str]], input_path: Path, target_start_row:
         "missing_headers": missing_headers,
         "invalid_required_rows": invalid_rows[:20],
         "invalid_required_row_count": len(invalid_rows),
-        "target_range": f"Data!C{target_start_row}:T{target_end_row}",
+        "target_sheet": target_sheet,
+        "target_range": f"{target_sheet}!C{target_start_row}:T{target_end_row}",
         "writable_headers": WRITABLE_HEADERS,
         "min_trade_month": months[0] if months else "",
         "max_trade_month": months[-1] if months else "",
@@ -188,11 +191,11 @@ def build_report(rows: list[dict[str, str]], input_path: Path, target_start_row:
     }
 
 
-def write_payload(rows: list[dict[str, str]], output_path: Path) -> None:
+def write_payload(rows: list[dict[str, str]], output_path: Path, target_sheet: str) -> None:
     payload = rows_to_values(valid_payload_rows(rows))
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(
-        json.dumps({"range": "Data!C:T", "values": payload}, ensure_ascii=False, indent=2),
+        json.dumps({"range": f"{target_sheet}!C:T", "values": payload}, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
 
@@ -222,14 +225,14 @@ def last_data_row(values: list[list[Any]]) -> int:
     return last
 
 
-def cloud_new_rows(service: Any, spreadsheet_id: str, rows: list[dict[str, str]]) -> tuple[list[dict[str, str]], int]:
-    sheet_rows = sheet_values(service, spreadsheet_id, f"{DATA_SHEET}!A:Y")
+def cloud_new_rows(service: Any, spreadsheet_id: str, target_sheet: str, rows: list[dict[str, str]]) -> tuple[list[dict[str, str]], int]:
+    sheet_rows = sheet_values(service, spreadsheet_id, f"{target_sheet}!A:Y")
     if not sheet_rows:
-        raise SystemExit("Cloud sheet Data!A:Y is empty or unreadable.")
+        raise SystemExit(f"Cloud sheet {target_sheet}!A:Y is empty or unreadable.")
 
     headers = [str(value or "") for value in sheet_rows[0]]
     if headers[: len(VENDOR_HEADERS)] != VENDOR_HEADERS:
-        raise SystemExit("Cloud Data header does not match expected vendor schema.")
+        raise SystemExit(f"Cloud {target_sheet} header does not match expected vendor schema.")
 
     existing_rows = [row_dict_from_values(headers, values) for values in sheet_rows[1:]]
     existing_full_keys = {vendor_key(row) for row in existing_rows}
@@ -261,10 +264,10 @@ def get_sheet_id(service: Any, spreadsheet_id: str, title: str) -> int:
     raise SystemExit(f"Sheet not found: {title}")
 
 
-def insert_writable_cells_at_top(service: Any, spreadsheet_id: str, row_count: int) -> None:
+def insert_writable_cells_at_top(service: Any, spreadsheet_id: str, target_sheet: str, row_count: int) -> None:
     if row_count <= 0:
         return
-    sheet_id = get_sheet_id(service, spreadsheet_id, DATA_SHEET)
+    sheet_id = get_sheet_id(service, spreadsheet_id, target_sheet)
     service.spreadsheets().batchUpdate(
         spreadsheetId=spreadsheet_id,
         body={
@@ -286,8 +289,9 @@ def insert_writable_cells_at_top(service: Any, spreadsheet_id: str, row_count: i
     ).execute()
 
 
-def reset_data_array_formulas(service: Any, spreadsheet_id: str) -> None:
-    sheet_id = get_sheet_id(service, spreadsheet_id, DATA_SHEET)
+def reset_data_array_formulas(service: Any, spreadsheet_id: str, target_sheet: str, city_name: str) -> None:
+    sheet_id = get_sheet_id(service, spreadsheet_id, target_sheet)
+    formulas = data_array_formulas(city_name)
     requests = [
         {
             "updateCells": {
@@ -301,8 +305,8 @@ def reset_data_array_formulas(service: Any, spreadsheet_id: str) -> None:
                 "rows": [
                     {
                         "values": [
-                            {"userEnteredValue": {"formulaValue": DATA_ARRAY_FORMULAS["A2"]}},
-                            {"userEnteredValue": {"formulaValue": DATA_ARRAY_FORMULAS["B2"]}},
+                            {"userEnteredValue": {"formulaValue": formulas["A2"]}},
+                            {"userEnteredValue": {"formulaValue": formulas["B2"]}},
                         ]
                     }
                 ],
@@ -321,11 +325,11 @@ def reset_data_array_formulas(service: Any, spreadsheet_id: str) -> None:
                 "rows": [
                     {
                         "values": [
-                            {"userEnteredValue": {"formulaValue": DATA_ARRAY_FORMULAS["U2"]}},
-                            {"userEnteredValue": {"formulaValue": DATA_ARRAY_FORMULAS["V2"]}},
-                            {"userEnteredValue": {"formulaValue": DATA_ARRAY_FORMULAS["W2"]}},
-                            {"userEnteredValue": {"formulaValue": DATA_ARRAY_FORMULAS["X2"]}},
-                            {"userEnteredValue": {"formulaValue": DATA_ARRAY_FORMULAS["Y2"]}},
+                            {"userEnteredValue": {"formulaValue": formulas["U2"]}},
+                            {"userEnteredValue": {"formulaValue": formulas["V2"]}},
+                            {"userEnteredValue": {"formulaValue": formulas["W2"]}},
+                            {"userEnteredValue": {"formulaValue": formulas["X2"]}},
+                            {"userEnteredValue": {"formulaValue": formulas["Y2"]}},
                         ]
                     }
                 ],
@@ -339,12 +343,12 @@ def reset_data_array_formulas(service: Any, spreadsheet_id: str) -> None:
     ).execute()
 
 
-def append_rows(service: Any, spreadsheet_id: str, start_row: int, rows: list[dict[str, str]]) -> dict[str, Any]:
+def append_rows(service: Any, spreadsheet_id: str, target_sheet: str, start_row: int, rows: list[dict[str, str]]) -> dict[str, Any]:
     if not rows:
-        return {"updatedRows": 0, "updatedRange": f"{DATA_SHEET}!C{start_row}:T{start_row}"}
+        return {"updatedRows": 0, "updatedRange": f"{target_sheet}!C{start_row}:T{start_row}"}
 
     end_row = start_row + len(rows) - 1
-    range_name = f"{DATA_SHEET}!C{start_row}:T{end_row}"
+    range_name = f"{target_sheet}!C{start_row}:T{end_row}"
     body = {"values": rows_to_values(rows)}
     result = (
         service.spreadsheets()
@@ -362,7 +366,7 @@ def append_rows(service: Any, spreadsheet_id: str, start_row: int, rows: list[di
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Prepare a dry-run report and Data!C:T payload for the vendor Google Sheet."
+        description="Prepare a dry-run report and target detail-tab C:T payload for the vendor Google Sheet."
     )
     parser.add_argument("--input", required=True, help="Vendor-format CSV to inspect.")
     parser.add_argument(
@@ -375,13 +379,23 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_SPREADSHEET_ID,
         help="Target Google Sheets spreadsheet ID. Defaults to LVR_VENDOR_SPREADSHEET_ID.",
     )
+    parser.add_argument(
+        "--target-sheet",
+        default=DEFAULT_DATA_SHEET,
+        help="Target detail tab. Use Data for 台北市, or a city tab such as 新北市, 桃園市, 新竹市, 新竹縣, 台中市, 台南市, 高雄市.",
+    )
+    parser.add_argument(
+        "--city-name",
+        default=DEFAULT_CITY_NAME,
+        help="City name written by the A-column array formula on the target sheet.",
+    )
     parser.add_argument("--credentials", default=None, help="Optional service-account JSON path. Defaults to ADC.")
     parser.add_argument("--target-start-row", type=int, default=TOP_INSERT_START_ROW, help="First row shown in dry-run mode.")
     parser.add_argument(
         "--insert-position",
         choices=["top", "bottom"],
         default="top",
-        help="Where to write new rows. top inserts cells in Data!C:T at row 2; bottom writes after the last populated Data row.",
+        help="Where to write new rows. top inserts cells in the target sheet C:T at row 2; bottom writes after the last populated target row.",
     )
     parser.add_argument(
         "--payload-output",
@@ -411,35 +425,43 @@ def main() -> int:
         else data_dir / "processed" / "google_sheet_payload.json"
     )
     spreadsheet_id = str(args.spreadsheet_id or "").strip()
+    target_sheet = str(args.target_sheet or "").strip()
+    city_name = str(args.city_name or "").strip()
     rows = read_rows(input_path)
+    if not target_sheet:
+        raise SystemExit("Missing target sheet. Pass --target-sheet.")
+    if not city_name:
+        raise SystemExit("Missing city name. Pass --city-name.")
 
     if args.apply:
         if not spreadsheet_id:
             raise SystemExit("Missing spreadsheet id. Pass --spreadsheet-id or set LVR_VENDOR_SPREADSHEET_ID.")
         service = build_sheets_service(args.credentials)
-        rows_to_append, bottom_start_row = cloud_new_rows(service, spreadsheet_id, rows)
+        rows_to_append, bottom_start_row = cloud_new_rows(service, spreadsheet_id, target_sheet, rows)
         if args.insert_position == "top":
             start_row = TOP_INSERT_START_ROW
-            insert_writable_cells_at_top(service, spreadsheet_id, len(rows_to_append))
+            insert_writable_cells_at_top(service, spreadsheet_id, target_sheet, len(rows_to_append))
         else:
             start_row = bottom_start_row
-        result = append_rows(service, spreadsheet_id, start_row, rows_to_append)
+        result = append_rows(service, spreadsheet_id, target_sheet, start_row, rows_to_append)
         if args.insert_position == "top" and rows_to_append:
-            reset_data_array_formulas(service, spreadsheet_id)
-        write_payload(rows_to_append, payload_output)
-        report = build_report(rows_to_append, input_path, start_row)
+            reset_data_array_formulas(service, spreadsheet_id, target_sheet, city_name)
+        write_payload(rows_to_append, payload_output, target_sheet)
+        report = build_report(rows_to_append, input_path, target_sheet, start_row)
         report["mode"] = "apply"
         report["spreadsheet_id"] = spreadsheet_id
+        report["city_name"] = city_name
         report["insert_position"] = args.insert_position
         report["api_result"] = result
     else:
-        report = build_report(rows, input_path, args.target_start_row)
-        write_payload(rows, payload_output)
+        report = build_report(rows, input_path, target_sheet, args.target_start_row)
+        write_payload(rows, payload_output, target_sheet)
         if spreadsheet_id:
             report["spreadsheet_id"] = spreadsheet_id
+        report["city_name"] = city_name
         report["insert_position"] = args.insert_position
         if args.insert_position == "top":
-            report["write_policy"] = "Dry-run only. Apply mode inserts cells in Data!C:T at row 2, then writes Data!C2:T<n>."
+            report["write_policy"] = f"Dry-run only. Apply mode inserts cells in {target_sheet}!C:T at row 2, then writes {target_sheet}!C2:T<n>."
 
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0

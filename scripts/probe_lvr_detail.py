@@ -6,9 +6,9 @@ import sys
 from pathlib import Path
 
 from lvr_detail_client import (
+    TOWN_CODE_BY_CITY_AND_NAME,
     MOI_BASE_URL,
     MoiQueryPriceClient,
-    TAIPEI_TOWN_CODE_BY_NAME,
     find_detail_match,
     make_sale_query_payload,
 )
@@ -21,7 +21,7 @@ def run(args: argparse.Namespace) -> int:
     client = MoiQueryPriceClient(timeout=args.timeout)
     client.warm_up()
 
-    town_code = args.town_code or TAIPEI_TOWN_CODE_BY_NAME[args.district]
+    town_code = args.town_code or TOWN_CODE_BY_CITY_AND_NAME[args.city_code][args.district]
     payload = make_sale_query_payload(
         city_code=args.city_code,
         town_code=town_code,
