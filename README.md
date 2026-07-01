@@ -31,97 +31,154 @@ spreadsheet ID 是：
 <貼上 Google Sheet URL>
 ```
 
-## 2. 先完成 ADC 設定
+## 2. 先完成 Service Account 設定
 
-這個 skill 在 `apply` 寫入 Google Sheet 前，會使用 Google Sheets API。建議先在本機完成 Application Default Credentials（ADC）設定，之後 Codex 才能安全地讀取目標試算表、做雲端去重，並在你確認後寫入。
+這個 skill 在 `apply` 寫入 Google Sheet 前，會使用 Google Sheets API。建議使用 Service Account，因為它適合自動化流程，也方便讓其他人用同一套步驟設定權限。
 
-### 2.1 安裝或確認 Google Cloud CLI
+### 2.1 建立或選擇 Google Cloud Project
 
-先確認本機可以執行 `gcloud`：
-
-```powershell
-gcloud --version
-```
-
-如果找不到 `gcloud`，請先安裝 Google Cloud CLI：
+到 Google Cloud Console：
 
 ```text
-https://cloud.google.com/sdk/docs/install
+https://console.cloud.google.com/
 ```
 
-安裝完成後，重新開啟 PowerShell，再執行一次：
+建立一個新的 Project，或選擇一個既有 Project。
+
+### 2.2 啟用 Google Sheets API
+
+在 Google Cloud Console 內搜尋：
+
+```text
+Google Sheets API
+```
+
+進入後按 `Enable` 啟用 API。
+
+這個 skill 只需要 Google Sheets API。若只更新 Google Sheet，不需要額外啟用 Google Drive API。
+
+### 2.3 建立 Service Account
+
+在 Google Cloud Console 左側選單進入：
+
+```text
+IAM & Admin -> Service Accounts
+```
+
+按 `Create service account`，建立一個新的 service account。
+
+名稱可以使用容易辨識的名字，例如：
+
+```text
+lvr-sheet-updater
+```
+
+建立完成後，進入該 service account 的詳細頁。
+
+### 2.4 建立 JSON key
+
+在 service account 詳細頁中，進入：
+
+```text
+Keys -> Add key -> Create new key -> JSON
+```
+
+下載後會得到一個 `.json` 憑證檔。
+
+請把 JSON 放在 repo 外，例如：
+
+```text
+C:\Users\<你的使用者名稱>\secrets\lvr-service-account.json
+```
+
+不要放在這個 repo 裡：
+
+```text
+C:\Data\school\vibe_coding
+```
+
+也不要提交到 git。
+
+### 2.5 把 Google Sheet 分享給 Service Account
+
+打開下載的 JSON，找到：
+
+```json
+"client_email": "xxxxx@xxxxx.iam.gserviceaccount.com"
+```
+
+到目標 Google Sheet，按右上角 `Share`，把這個 `client_email` 加入，權限設定為 `Editor`。
+
+目標 Google Sheet 網址範例：
+
+```text
+https://docs.google.com/spreadsheets/d/<SPREADSHEET_ID>/edit
+```
+
+如果沒有把 Sheet 分享給 service account，驗證和寫入都會失敗。
+
+### 2.6 安裝 Python 依賴
+
+回到這個專案根目錄，安裝 Google API 相關套件：
 
 ```powershell
-gcloud --version
+pip install -r .\skill_creator\lvr-land-vendor-sheet\scripts\requirements.txt
 ```
 
-### 2.2 登入 ADC
-
-在 PowerShell 執行：
+如果你要使用既有 virtual environment，請改用該環境的 Python，例如：
 
 ```powershell
-gcloud auth application-default login
+C:\Data\school\vibe_coding\shopee-threads-automation\venv\Scripts\python.exe -m pip install -r C:\Data\school\vibe_coding\skill_creator\lvr-land-vendor-sheet\scripts\requirements.txt
 ```
 
-執行後會開啟瀏覽器，請用有權限存取目標 Google Sheet 的 Google 帳號登入並授權。
+### 2.7 驗證 Service Account 可以讀取 Google Sheet
 
-如果你的終端環境無法開瀏覽器，可以改用：
+使用 `check_google_auth.py` 驗證：
 
 ```powershell
-gcloud auth application-default login --no-launch-browser
+python .\skill_creator\lvr-land-vendor-sheet\scripts\check_google_auth.py --spreadsheet-id <SPREADSHEET_ID> --credentials C:\Users\<你的使用者名稱>\secrets\lvr-service-account.json
 ```
 
-### 2.3 用 skill 內建工具檢查 ADC
-
-回到這個專案根目錄，設定 skill 路徑和 spreadsheet ID：
+如果使用既有 virtual environment，範例：
 
 ```powershell
-$SkillDir = ".\skill_creator\lvr-land-vendor-sheet"
-$SpreadsheetId = "<SPREADSHEET_ID>"
+C:\Data\school\vibe_coding\shopee-threads-automation\venv\Scripts\python.exe C:\Data\school\vibe_coding\skill_creator\lvr-land-vendor-sheet\scripts\check_google_auth.py --spreadsheet-id <SPREADSHEET_ID> --credentials C:\Users\<你的使用者名稱>\secrets\lvr-service-account.json
 ```
 
-檢查 ADC 是否能讀取目標 Google Sheet：
+成功時，輸出會看到類似：
+
+```json
+{
+  "ok": true,
+  "title": "你的試算表名稱",
+  "sheets": [
+    {
+      "title": "Data"
+    }
+  ]
+}
+```
+
+看到 `"ok": true` 就代表 Service Account 設定完成。
+
+之後請把 JSON 路徑提供給 Codex，執行更新時會使用：
 
 ```powershell
-python "$SkillDir\scripts\setup_google_adc.py" --spreadsheet-id "$SpreadsheetId"
+--credentials C:\Users\<你的使用者名稱>\secrets\lvr-service-account.json
 ```
 
-也可以用另一個檢查工具確認：
-
-```powershell
-python "$SkillDir\scripts\check_google_auth.py" --spreadsheet-id "$SpreadsheetId"
-```
-
-成功時，輸出應該會顯示 `ok: true`、試算表標題，以及可讀到的 sheet 名稱。這些工具不應該印出 token、private key 或 credential JSON 內容。
-
-### 2.4 如果檢查失敗
+### 2.8 如果驗證失敗
 
 常見原因：
 
-- 登入的 Google 帳號沒有目標 Google Sheet 權限。
+- Google Sheets API 還沒有啟用。
 - spreadsheet ID 貼錯。
-- 尚未安裝 Google API Python 套件。
-- `gcloud` 安裝後尚未重新開啟 PowerShell。
+- JSON key 路徑貼錯。
+- 目標 Google Sheet 沒有分享給 JSON 裡的 `client_email`。
+- 分享權限不是 `Editor`。
+- Python 依賴尚未安裝在實際執行的 Python 環境裡。
 
-可以先安裝 Python 依賴：
-
-```powershell
-pip install -r "$SkillDir\scripts\requirements.txt"
-```
-
-再重新登入 ADC：
-
-```powershell
-gcloud auth application-default login
-```
-
-如果使用 service account，不需要 ADC，但必須把目標 Google Sheet 分享給 service account email，並在執行 apply 時提供：
-
-```powershell
---credentials C:\safe\path\service-account.json
-```
-
-credential JSON 請放在 repo 外，不要提交到 git。
+修正後，重新執行 `check_google_auth.py`，直到看到 `"ok": true`。
 
 ## 3. 先執行 dry-run，不要寫入
 
