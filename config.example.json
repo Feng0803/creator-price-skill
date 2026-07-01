@@ -4,5 +4,6 @@
   "vendor_workbook": "house_price/data/vendor.xlsx",
   "target_sheet": "Data",
   "city_code": "A",
+  "city_name": "台北市",
   "kind": "b"
 }

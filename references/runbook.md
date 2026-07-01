@@ -9,11 +9,14 @@ $SkillDir = "$env:USERPROFILE\.codex\skills\lvr-land-vendor-sheet"
 $DataDir = ".\house_price\data"
 $SpreadsheetId = "<YOUR_GOOGLE_SHEET_ID>"
 $VendorWorkbook = "$DataDir\vendor.xlsx"
+$CityCode = "A"
+$CityName = "台北市"
+$TargetSheet = "Data"
 
 python "$SkillDir\scripts\fetch_lvr_land.py" --data-dir "$DataDir" current
-python "$SkillDir\scripts\export_vendor_data.py" --data-dir "$DataDir" --workbook "$VendorWorkbook"
+python "$SkillDir\scripts\export_vendor_data.py" --data-dir "$DataDir" --workbook "$VendorWorkbook" --sheet "$TargetSheet" --city-code "$CityCode"
 python "$SkillDir\scripts\fetch_lvr_details.py" --data-dir "$DataDir" --overwrite
-python "$SkillDir\scripts\update_google_sheet.py" --data-dir "$DataDir" --input "$DataDir\processed\vendor_data_new_rows_with_detail_ratio.csv" --spreadsheet-id "$SpreadsheetId"
+python "$SkillDir\scripts\update_google_sheet.py" --data-dir "$DataDir" --input "$DataDir\processed\vendor_data_new_rows_with_detail_ratio.csv" --spreadsheet-id "$SpreadsheetId" --target-sheet "$TargetSheet" --city-name "$CityName"
 ```
 
 `fetch_lvr_details.py` reuses `detail_cache/query_price_cache.json`, but it must refresh any cached district/month group whose latest official `e` date is older than the latest source `交易日期` in the current CSV. Check `detail_ratio_report.json` for `cache_statuses`, `source_max_dates`, and `api_max_dates`; a current-batch run may legitimately show `stale_date_range` groups when the month has received newly released transactions.
@@ -39,9 +42,9 @@ Do not perform a live write until the dry-run summary has been reviewed.
 Use the bundled authenticated updater or the Google Sheets connector to:
 
 1. Read spreadsheet metadata.
-2. Confirm `Data` exists and has 25 columns.
-3. Read `Data!A1:Y2` to verify formula cells.
-4. Read existing `Data!C:T` rows or a bounded range covering populated rows.
+2. Confirm `<TargetSheet>` exists and has 25 columns.
+3. Read `<TargetSheet>!A1:Y2` to verify formula cells.
+4. Read existing `<TargetSheet>!C:T` rows or a bounded range covering populated rows.
 5. Build business keys for existing rows.
 6. Compare cloud keys with `vendor_data_new_rows_with_detail_ratio.csv`.
 7. Report the cloud-dedupe summary and wait for explicit user confirmation:
@@ -51,11 +54,11 @@ Local new rows: <N>
 Already exists in cloud: <X>
 Rows to insert: <N-X>
 Insert position: top
-Target range: Data!C2:T<end>
+Target range: <TargetSheet>!C2:T<end>
 ```
 
-8. Insert only `Data!C:T` cells at row 2 and write only confirmed new rows into `Data!C2:T<n>`.
-9. Re-read `Data!A2:B2` and `Data!U2:Y2`. If any formula range was shifted away from row 2, reset the formula anchors before continuing.
+8. Insert only `<TargetSheet>!C:T` cells at row 2 and write only confirmed new rows into `<TargetSheet>!C2:T<n>`.
+9. Re-read `<TargetSheet>!A2:B2` and `<TargetSheet>!U2:Y2`. If any formula range was shifted away from row 2, reset the formula anchors before continuing.
 10. Re-read inserted rows and formula output columns.
 11. Re-read `Progress!A2:Z5`.
 12. Re-read one vendor tab such as `創意家!A1:AA10`.
@@ -63,10 +66,10 @@ Target range: Data!C2:T<end>
 Google Sheets API apply command:
 
 ```powershell
-python "$SkillDir\scripts\update_google_sheet.py" --data-dir "$DataDir" --input "$DataDir\processed\vendor_data_new_rows_with_detail_ratio.csv" --spreadsheet-id "$SpreadsheetId" --apply
+python "$SkillDir\scripts\update_google_sheet.py" --data-dir "$DataDir" --input "$DataDir\processed\vendor_data_new_rows_with_detail_ratio.csv" --spreadsheet-id "$SpreadsheetId" --target-sheet "$TargetSheet" --city-name "$CityName" --apply
 ```
 
-`--insert-position top` is the default. It inserts cells only in `Data!C:T`, not entire rows. Apply mode then resets the array formula anchors in `Data!A2:B2` and `Data!U2:Y2` so their references still start at row 2.
+`--insert-position top` is the default. It inserts cells only in `<TargetSheet>!C:T`, not entire rows. Apply mode then resets the array formula anchors in `<TargetSheet>!A2:B2` and `<TargetSheet>!U2:Y2` so their references still start at row 2.
 
 Authentication options:
 
@@ -85,12 +88,12 @@ If these packages or credentials are unavailable, use Codex's Google Sheets conn
 
 ## Write Safety Checklist
 
-- Target range must be `Data!C<start>:T<end>`.
+- Target range must be `<TargetSheet>!C<start>:T<end>`.
 - For top insertion, start row must be `2`.
 - Insert cells in `C:T` only; never insert full rows above row 2.
-- Never write data values into `Data!A:B`.
-- Never write data values into `Data!U:Y`.
-- After top insertion, formulas in `Data!A2:B2` and `Data!U2:Y2` must reference row 2 ranges, for example `E2:E`, not shifted ranges such as `E83:E`.
+- Never write data values into `<TargetSheet>!A:B`.
+- Never write data values into `<TargetSheet>!U:Y`.
+- After top insertion, formulas in `<TargetSheet>!A2:B2` and `<TargetSheet>!U2:Y2` must reference row 2 ranges, for example `E2:E`, not shifted ranges such as `E83:E`.
 - Never write `Progress`.
 - Preserve number/date formats where possible.
 - Use dry-run for row count, target range, min/max trade month, and top project names.
@@ -106,9 +109,9 @@ Windows Task Scheduler baseline:
 | Program | `python` |
 | Start in | `C:\Data\school\vibe_coding` |
 | Step 1 | `"$SkillDir\scripts\fetch_lvr_land.py" --data-dir "$DataDir" current` |
-| Step 2 | `"$SkillDir\scripts\export_vendor_data.py" --data-dir "$DataDir" --workbook "$VendorWorkbook"` |
+| Step 2 | `"$SkillDir\scripts\export_vendor_data.py" --data-dir "$DataDir" --workbook "$VendorWorkbook" --sheet "$TargetSheet" --city-code "$CityCode"` |
 | Step 3 | `"$SkillDir\scripts\fetch_lvr_details.py" --data-dir "$DataDir" --overwrite` |
-| Step 4 | `"$SkillDir\scripts\update_google_sheet.py" --data-dir "$DataDir" --input "$DataDir\processed\vendor_data_new_rows_with_detail_ratio.csv" --spreadsheet-id "$SpreadsheetId"` |
+| Step 4 | `"$SkillDir\scripts\update_google_sheet.py" --data-dir "$DataDir" --input "$DataDir\processed\vendor_data_new_rows_with_detail_ratio.csv" --spreadsheet-id "$SpreadsheetId" --target-sheet "$TargetSheet" --city-name "$CityName"` |
 
 ## Common Failures
 

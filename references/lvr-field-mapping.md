@@ -8,14 +8,21 @@ The MOI ZIP contains CSV files whose names follow this pattern:
 <city_code>_lvr_land_<kind_code>.csv
 ```
 
-For this workbook:
+For this workbook's supported city tabs:
 
 | Code | Meaning |
 | --- | --- |
-| `a` / `A` | 臺北市 |
+| `a` / `A` | 臺北市 -> `Data` |
+| `f` / `F` | 新北市 -> `新北市` |
+| `h` / `H` | 桃園市 -> `桃園市` |
+| `o` / `O` | 新竹市 -> `新竹市` |
+| `j` / `J` | 新竹縣 -> `新竹縣` |
+| `b` / `B` | 臺中市 -> `台中市` |
+| `d` / `D` | 臺南市 -> `台南市` |
+| `e` / `E` | 高雄市 -> `高雄市` |
 | `b` | 預售屋 |
 
-Use `a_lvr_land_b.csv` records by default unless the user asks for another city or data type.
+Use `a_lvr_land_b.csv` records by default unless the user asks for another city or data type. For non-Taipei updates, pass both `--city-code` and the matching update target sheet.
 
 ## Useful Official Fields
 
@@ -30,9 +37,9 @@ Use `a_lvr_land_b.csv` records by default unless the user asks for another city 
 
 | Vendor Header | Official Field Or Rule |
 | --- | --- |
-| `縣市` | `_縣市代碼 = A` maps to `台北市`; formula column in Google Sheet |
+| `縣市` | `_縣市代碼` maps to the selected supported city; formula column in Google Sheet |
 | `行政區` | `鄉鎮市區`; formula column in Google Sheet |
-| `建物坐落` | `土地位置建物門牌`, remove leading `臺北市` or `台北市` |
+| `建物坐落` | `土地位置建物門牌`, remove leading supported city name such as `臺北市`, `台北市`, `新北市`, `桃園市`, `新竹市`, `新竹縣`, `臺中市`, `台中市`, `臺南市`, `台南市`, or `高雄市` |
 | `棟及號` | `棟及號` |
 | `建案名稱` | `建案名稱`, apply known aliases if needed |
 | `交易日期` | `交易年月日`, format as ROC-style `0YYY/MM/DD` |
@@ -68,7 +75,7 @@ This avoids duplicate imports while still allowing multiple same-day project tra
 
 ## Main Building Ratio
 
-The current Taipei pre-sale file `a_lvr_land_b.csv` does not include `主建物面積`, and the MOI ZIP does not provide `a_lvr_land_b_build.csv`. Therefore the updater cannot compute `主建物佔比` directly from official pre-sale bulk rows.
+Current pre-sale files do not reliably include `主建物面積`, and the MOI ZIP may not provide a matching `<city>_lvr_land_b_build.csv`. Therefore the updater cannot compute `主建物佔比` directly from official pre-sale bulk rows in the general case.
 
 Use only official sources:
 
@@ -80,7 +87,9 @@ Do not backfill from existing vendor workbook rows, and do not invent ratios for
 
 ## Known Alias Corrections
 
-Apply these known project-name corrections when official data has replacement characters:
+Apply project-name corrections before building dedupe keys and before writing rows. Keep the machine-readable mapping in `references/project-name-aliases.json`.
+
+If a project name still contains `?` after applying that mapping, stop and ask the user for the correct official-to-corrected name pair before uploading. This prevents duplicate rows when an older sheet row already uses the corrected name.
 
 | Official | Corrected |
 | --- | --- |

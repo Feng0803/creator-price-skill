@@ -5,7 +5,7 @@
 - Google Sheet ID: user-provided with `--spreadsheet-id` or `LVR_VENDOR_SPREADSHEET_ID`
 - Locale: `zh_TW`
 - Time zone: `Asia/Taipei`
-- Detail tab: `Data`
+- Detail tabs: `Data` for 台北市, then `新北市`, `桃園市`, `新竹市`, `新竹縣`, `台中市`, `台南市`, `高雄市`
 - Computed progress tab: `Progress`
 - The known URL `gid=2033192305` points to the `創意家` tab, not `Data`.
 
@@ -13,7 +13,8 @@
 
 | Tab | Role | Write Policy |
 | --- | --- | --- |
-| `Data` | Detail rows for real-price-registration transactions | Insert new rows at top by shifting cells only in `C:T` |
+| `Data` | Detail rows for 台北市 real-price-registration transactions | Insert new rows at top by shifting cells only in `C:T` |
+| `新北市`, `桃園市`, `新竹市`, `新竹縣`, `台中市`, `台南市`, `高雄市` | City-specific detail rows using the same 25-column schema | Insert new rows at top by shifting cells only in `C:T` |
 | `Progress` | `Data` rows after formula-based unique/sort | Do not write |
 | `依行政區` | District summary | Do not write unless repairing formulas |
 | `依個案` | Project summary | Do not write unless repairing formulas |
@@ -23,7 +24,7 @@
 
 ## Data Columns
 
-`Data` has 25 columns, `A:Y`.
+Each detail tab has 25 columns, `A:Y`.
 
 | Column | Header | Source |
 | --- | --- | --- |
@@ -59,13 +60,13 @@ Known live formula design:
 
 | Cell | Purpose |
 | --- | --- |
-| `Data!A2` | `ARRAYFORMULA` fills city when project name exists |
-| `Data!B2` | `ARRAYFORMULA` derives district from address |
-| `Data!U2` | `ARRAYFORMULA` derives trade month from trade date |
-| `Data!V2` | `ARRAYFORMULA` computes report unit price |
-| `Data!W2` | `ARRAYFORMULA` computes report area |
-| `Data!X2` | `ARRAYFORMULA` derives floor from `L` |
-| `Data!Y2` | `ARRAYFORMULA` derives total floors from `L` |
+| `<TargetSheet>!A2` | `ARRAYFORMULA` fills city when project name exists |
+| `<TargetSheet>!B2` | `ARRAYFORMULA` derives district from address |
+| `<TargetSheet>!U2` | `ARRAYFORMULA` derives trade month from trade date |
+| `<TargetSheet>!V2` | `ARRAYFORMULA` computes report unit price |
+| `<TargetSheet>!W2` | `ARRAYFORMULA` computes report area |
+| `<TargetSheet>!X2` | `ARRAYFORMULA` derives floor from `L` |
+| `<TargetSheet>!Y2` | `ARRAYFORMULA` derives total floors from `L` |
 | `Progress!A2` | `SORT(UNIQUE(Data!A2:Y),21,0)` |
 
 ## Writable Range And Top Insertion
@@ -73,17 +74,17 @@ Known live formula design:
 For live updates, write only:
 
 ```text
-Data!C:T
+<TargetSheet>!C:T
 ```
 
-Never write `Data!A:B`, `Data!U:Y`, or `Progress`.
+Never write `<TargetSheet>!A:B`, `<TargetSheet>!U:Y`, or `Progress`.
 
 Default live update behavior:
 
-1. Insert cells only in `Data!C:T` starting at row 2.
+1. Insert cells only in `<TargetSheet>!C:T` starting at row 2.
 2. Shift existing `C:T` cells down.
-3. Write new records into `Data!C2:T<n>`.
-4. Verify or reset `Data!A2:B2` and `Data!U2:Y2` so the array formulas still reference row 2 ranges.
+3. Write new records into `<TargetSheet>!C2:T<n>`.
+4. Verify or reset `<TargetSheet>!A2:B2` and `<TargetSheet>!U2:Y2` so the array formulas still reference row 2 ranges.
 
 Do not insert entire sheet rows above row 2. Whole-row insertion can move the formula cells in `A2:B2` and `U2:Y2`, breaking the formula-driven columns.
 Even when only `C:T` cells are inserted, Google Sheets can adjust neighboring array formula references. Treat shifted formulas such as `E83:E` as broken for this workflow and reset them to row 2 anchors.
