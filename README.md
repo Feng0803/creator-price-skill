@@ -205,7 +205,7 @@ $Python = "<你的 venv Python 路徑>"
 把下面 prompt 貼給 Claude Code/Codex，記得把 `<SPREADSHEET_ID>` 換成你的目標 spreadsheet ID。
 
 ```text
-請使用 skill，更新最新一期內政部實價登錄資料，spread id 為 <SPREADSHEET_ID>。
+請使用 skill，更新 Google Sheet 中有出現的所有縣市，最新一期內政部實價登錄資料，spread id 為 <SPREADSHEET_ID>。
 先執行 dry-run，先不要寫入 Google Sheet。
 等我確認後，再寫入。
 
@@ -219,7 +219,7 @@ $Python = "<你的 venv Python 路徑>"
 實際範例：
 
 ```text
-請使用 skill，更新最新一期內政部實價登錄資料，spread id 為 1VeE6YxxSJk3Ltx2-O_TAsbKdfMmUhaIaYMuZbFtY6FI。
+請使用 skill，更新 Google Sheet 中有出現的所有縣市，最新一期內政部實價登錄資料，spread id 為 1VeE6YxxSJk3Ltx2-O_TAsbKdfMmUhaIaYMuZbFtY6FI。
 先執行 dry-run，先不要寫入 Google Sheet。
 等我確認後，再寫入。
 
