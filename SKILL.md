@@ -35,6 +35,8 @@ Read these before changing data:
 2. `references/lvr-field-mapping.md`
 3. `references/runbook.md`
 
+Read `references/google-api-auth.md` only when local Google Sheets API authentication fails or the user asks how to set up credentials.
+
 ## Installed Skill Usage
 
 Run commands from the project root that owns the local data folder, but invoke the bundled scripts from this skill directory. In examples below, set these values for the current user/project:
@@ -52,6 +54,27 @@ $TargetSheet = "Data"
 Keep Google credentials outside the skill and outside the repository. Use Application Default Credentials on the machine, or pass a local service-account JSON path with `--credentials`.
 `config.example.json` is a non-secret template for publishing; copy its values into environment variables or command-line arguments rather than committing a filled-in local config.
 
+To set up or verify local ADC, use `scripts/setup_google_adc.py`. Run it without `--login` to check current ADC status, and only pass `--login` when the user explicitly wants to start Google login.
+
+## Local Google API Write Mode
+
+Prefer local Google Sheets API scripts for live writes. Do not emit row payloads into chat and do not use connector batch payloads for normal updates.
+
+Before any apply-mode batch without `--credentials`, `run_batch_update.py` verifies ADC with `setup_google_adc.py --spreadsheet-id <id>`. If ADC is missing, stop and tell the user to run `setup_google_adc.py --login`; do not fall back to connector upload unless the user explicitly asks for connector fallback.
+
+For single-city, selected-city, or all-city updates, use:
+
+```powershell
+python "$SkillDir\scripts\run_batch_update.py" --cities 新竹市 --mode dry-run --data-dir "$DataDir" --spreadsheet-id "$SpreadsheetId" --workbook "$VendorWorkbook"
+python "$SkillDir\scripts\run_batch_update.py" --cities 新竹市 --mode apply --data-dir "$DataDir" --spreadsheet-id "$SpreadsheetId" --workbook "$VendorWorkbook"
+python "$SkillDir\scripts\run_batch_update.py" --cities 新北市 桃園市 高雄市 --mode dry-run --data-dir "$DataDir" --spreadsheet-id "$SpreadsheetId" --workbook "$VendorWorkbook"
+python "$SkillDir\scripts\run_batch_update.py" --cities all --mode dry-run --data-dir "$DataDir" --spreadsheet-id "$SpreadsheetId" --workbook "$VendorWorkbook"
+```
+
+After running the batch script, read only summary JSON files such as `<data-dir>/processed/batch_update_summary.json` and city update summaries. Do not read or paste `google_sheet_payload*.json`, full CSV rows, large `batchUpdate` request bodies, or full Google Sheet cell dumps unless debugging a failure.
+
+Use the Google Drive connector only when local Google API credentials are unavailable and the payload is small enough to review safely.
+
 ## Mandatory Workflow
 
 1. Inspect the target Google Sheet metadata if a live Google Sheet update is requested.
@@ -60,6 +83,8 @@ Keep Google credentials outside the skill and outside the repository. Use Applic
 4. Select the requested city from the Supported Cities table; default to `A` / `台北市` / `Data` only when the user does not specify a city.
 5. Filter to the selected `_縣市代碼` and `_資料類型 = 預售屋` unless the user asks otherwise.
 6. Transform official rows into the vendor city-tab schema.
+   - Apply `references/project-name-aliases.json` before building dedupe keys.
+   - If a transformed project name still contains `?`, stop and ask the user for the correct mapping before any write.
 7. For rows whose `主建物佔比` is blank, fetch official MOI QueryPrice rows with `scripts/fetch_lvr_details.py` and fill the vendor CSV from official `bs` values before any Google Sheet write. The script must not reuse a QueryPrice cache whose max official transaction date is older than the max source transaction date for that district/month; it auto-refreshes stale cache groups and reports `stale_date_range` in `detail_ratio_report.json`.
 8. Build a business dedupe key from city, district, project name, address, unit number, trade date, and total price.
 9. Generate a review CSV and dry-run report before any live write.
@@ -86,8 +111,10 @@ Target range: <TargetSheet>!C2:T<end>
 - Do not write data values into `<TargetSheet>!A:B` or `<TargetSheet>!U:Y`; these are formula-driven. Only rewrite `A2:B2` and `U2:Y2` when repairing their array formula anchors after top insertion.
 - Do not insert whole sheet rows above row 2. Insert cells only in `<TargetSheet>!C:T`, otherwise the `ARRAYFORMULA` cells in `A:B` and `U:Y` can be pushed down and broken.
 - Do not apply immediately after dry-run. Always show the cloud-dedupe summary and wait for explicit confirmation.
+- For apply mode, require either working ADC or an explicit `--credentials` service-account path. If neither is available, stop before fetching/uploading and give the ADC setup command.
 - Treat `Progress` and vendor summary tabs as computed output. Do not edit them unless the user explicitly asks to repair formulas.
 - If the official CSV schema changes, stop and inspect headers before mapping.
+- Do not upload project names that still contain `?` unless the user explicitly approves `--allow-unknown-project-names`. Add confirmed corrections to `references/project-name-aliases.json` and rerun so dedupe keys use corrected names.
 - For `主建物佔比`, use this priority:
   1. Direct official main-building-area fields when present.
   2. Official MOI QueryPrice `bs` value fetched by `scripts/fetch_lvr_details.py`.
@@ -99,6 +126,16 @@ Target range: <TargetSheet>!C2:T<end>
 ## Commands
 
 From the repository root:
+
+Preferred batch entrypoint:
+
+```powershell
+python "$SkillDir\scripts\run_batch_update.py" --cities 新竹市 --mode dry-run --data-dir "$DataDir" --spreadsheet-id "$SpreadsheetId" --workbook "$VendorWorkbook"
+python "$SkillDir\scripts\run_batch_update.py" --cities 新竹市 --mode apply --data-dir "$DataDir" --spreadsheet-id "$SpreadsheetId" --workbook "$VendorWorkbook"
+python "$SkillDir\scripts\run_batch_update.py" --cities all --mode dry-run --data-dir "$DataDir" --spreadsheet-id "$SpreadsheetId" --workbook "$VendorWorkbook"
+```
+
+Low-level manual steps:
 
 ```powershell
 python "$SkillDir\scripts\fetch_lvr_land.py" --data-dir "$DataDir" current
@@ -123,6 +160,13 @@ Install apply-mode dependencies when needed:
 
 ```powershell
 pip install -r "$SkillDir\scripts\requirements.txt"
+```
+
+Set up or verify local ADC when apply mode cannot authenticate:
+
+```powershell
+python "$SkillDir\scripts\setup_google_adc.py" --spreadsheet-id "$SpreadsheetId"
+python "$SkillDir\scripts\setup_google_adc.py" --login --spreadsheet-id "$SpreadsheetId"
 ```
 
 Probe one known MOI row before changing the main pipeline when the endpoint behavior is uncertain:

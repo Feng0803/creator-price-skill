@@ -87,7 +87,9 @@ Do not backfill from existing vendor workbook rows, and do not invent ratios for
 
 ## Known Alias Corrections
 
-Apply these known project-name corrections when official data has replacement characters:
+Apply project-name corrections before building dedupe keys and before writing rows. Keep the machine-readable mapping in `references/project-name-aliases.json`.
+
+If a project name still contains `?` after applying that mapping, stop and ask the user for the correct official-to-corrected name pair before uploading. This prevents duplicate rows when an older sheet row already uses the corrected name.
 
 | Official | Corrected |
 | --- | --- |

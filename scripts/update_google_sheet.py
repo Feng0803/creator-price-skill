@@ -78,6 +78,7 @@ WRITABLE_HEADERS = [
     "解約情形",
     "備註",
 ]
+RATIO_HEADER = WRITABLE_HEADERS[7]
 
 REQUIRED_HEADERS = [
     "建物坐落",
@@ -155,6 +156,15 @@ def rows_to_values(rows: list[dict[str, str]]) -> list[list[str]]:
     return [[row.get(header, "") for header in WRITABLE_HEADERS] for row in rows]
 
 
+def detail_ratio_counts(rows: list[dict[str, str]]) -> dict[str, int]:
+    valid_rows = valid_payload_rows(rows)
+    filled = sum(1 for row in valid_rows if non_empty(row.get(RATIO_HEADER)))
+    return {
+        "main_building_ratio_filled": filled,
+        "main_building_ratio_blank": len(valid_rows) - filled,
+    }
+
+
 def build_report(rows: list[dict[str, str]], input_path: Path, target_sheet: str, target_start_row: int) -> dict[str, Any]:
     missing_headers = [header for header in WRITABLE_HEADERS if rows and header not in rows[0]]
     candidate_rows = [row for row in rows if has_any_writable_value(row)]
@@ -188,7 +198,13 @@ def build_report(rows: list[dict[str, str]], input_path: Path, target_sheet: str
         "min_trade_month": months[0] if months else "",
         "max_trade_month": months[-1] if months else "",
         "top_project_names": project_counts.most_common(10),
+        **detail_ratio_counts(valid_rows),
     }
+
+
+def write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def write_payload(rows: list[dict[str, str]], output_path: Path, target_sheet: str) -> None:
@@ -225,7 +241,12 @@ def last_data_row(values: list[list[Any]]) -> int:
     return last
 
 
-def cloud_new_rows(service: Any, spreadsheet_id: str, target_sheet: str, rows: list[dict[str, str]]) -> tuple[list[dict[str, str]], int]:
+def cloud_new_rows(
+    service: Any,
+    spreadsheet_id: str,
+    target_sheet: str,
+    rows: list[dict[str, str]],
+) -> tuple[list[dict[str, str]], int, dict[str, Any]]:
     sheet_rows = sheet_values(service, spreadsheet_id, f"{target_sheet}!A:Y")
     if not sheet_rows:
         raise SystemExit(f"Cloud sheet {target_sheet}!A:Y is empty or unreadable.")
@@ -240,15 +261,30 @@ def cloud_new_rows(service: Any, spreadsheet_id: str, target_sheet: str, rows: l
 
     output: list[dict[str, str]] = []
     seen_input_keys: set[tuple[str, ...]] = set()
-    for row in valid_payload_rows(rows):
+    already_exists = 0
+    duplicate_input_rows = 0
+    valid_rows = valid_payload_rows(rows)
+    for row in valid_rows:
         full_key = vendor_key(row)
         compact_key = writable_key(row)
-        if full_key in existing_full_keys or compact_key in existing_writable_keys or compact_key in seen_input_keys:
+        if full_key in existing_full_keys or compact_key in existing_writable_keys:
+            already_exists += 1
+            continue
+        if compact_key in seen_input_keys:
+            duplicate_input_rows += 1
             continue
         seen_input_keys.add(compact_key)
         output.append(row)
 
-    return output, last_data_row(sheet_rows) + 1
+    cloud_last_data_row = last_data_row(sheet_rows)
+    stats = {
+        "local_new_rows": len(valid_rows),
+        "already_exists_in_cloud": already_exists,
+        "duplicate_input_rows": duplicate_input_rows,
+        "rows_to_insert": len(output),
+        "cloud_last_data_row": cloud_last_data_row,
+    }
+    return output, cloud_last_data_row + 1, stats
 
 
 def get_sheet_id(service: Any, spreadsheet_id: str, title: str) -> int:
@@ -343,6 +379,58 @@ def reset_data_array_formulas(service: Any, spreadsheet_id: str, target_sheet: s
     ).execute()
 
 
+def formula_anchor_report(service: Any, spreadsheet_id: str, target_sheet: str, city_name: str) -> dict[str, Any]:
+    expected = data_array_formulas(city_name)
+    spreadsheet = (
+        service.spreadsheets()
+        .get(
+            spreadsheetId=spreadsheet_id,
+            ranges=[f"{target_sheet}!A2:B2", f"{target_sheet}!U2:Y2"],
+            includeGridData=True,
+            fields="sheets(data(rowData(values(userEnteredValue))))",
+        )
+        .execute()
+    )
+    cells = ["A2", "B2", "U2", "V2", "W2", "X2", "Y2"]
+    actual: dict[str, str] = {}
+    index = 0
+    for sheet in spreadsheet.get("sheets", []):
+        for data in sheet.get("data", []):
+            row_data = data.get("rowData", [])
+            if not row_data:
+                continue
+            for value in row_data[0].get("values", []):
+                if index < len(cells):
+                    actual[cells[index]] = value.get("userEnteredValue", {}).get("formulaValue", "")
+                index += 1
+    mismatched = [cell for cell, formula in expected.items() if actual.get(cell) != formula]
+    return {
+        "formula_verified": not mismatched,
+        "formula_mismatches": mismatched,
+    }
+
+
+def readback_report(
+    service: Any,
+    spreadsheet_id: str,
+    target_sheet: str,
+    start_row: int,
+    row_count: int,
+) -> dict[str, Any]:
+    if row_count <= 0:
+        return {
+            "first_inserted_row_has_data": False,
+            "last_inserted_row_has_data": False,
+        }
+    end_row = start_row + row_count - 1
+    first = sheet_values(service, spreadsheet_id, f"{target_sheet}!C{start_row}:T{start_row}")
+    last = sheet_values(service, spreadsheet_id, f"{target_sheet}!C{end_row}:T{end_row}")
+    return {
+        "first_inserted_row_has_data": bool(first and any(str(cell or "").strip() for cell in first[0])),
+        "last_inserted_row_has_data": bool(last and any(str(cell or "").strip() for cell in last[0])),
+    }
+
+
 def append_rows(service: Any, spreadsheet_id: str, target_sheet: str, start_row: int, rows: list[dict[str, str]]) -> dict[str, Any]:
     if not rows:
         return {"updatedRows": 0, "updatedRange": f"{target_sheet}!C{start_row}:T{start_row}"}
@@ -403,6 +491,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="JSON payload containing Data!C:T values. Defaults to <data-dir>/processed/google_sheet_payload.json.",
     )
     parser.add_argument(
+        "--summary-output",
+        default=None,
+        help="Compact JSON report output. Defaults to <data-dir>/processed/google_sheet_update_summary.json.",
+    )
+    parser.add_argument(
         "--apply",
         action="store_true",
         help="Write valid new rows to Google Sheets after reading the cloud Data sheet for dedupe.",
@@ -424,6 +517,11 @@ def main() -> int:
         if args.payload_output
         else data_dir / "processed" / "google_sheet_payload.json"
     )
+    summary_output = (
+        Path(args.summary_output)
+        if args.summary_output
+        else data_dir / "processed" / "google_sheet_update_summary.json"
+    )
     spreadsheet_id = str(args.spreadsheet_id or "").strip()
     target_sheet = str(args.target_sheet or "").strip()
     city_name = str(args.city_name or "").strip()
@@ -437,7 +535,7 @@ def main() -> int:
         if not spreadsheet_id:
             raise SystemExit("Missing spreadsheet id. Pass --spreadsheet-id or set LVR_VENDOR_SPREADSHEET_ID.")
         service = build_sheets_service(args.credentials)
-        rows_to_append, bottom_start_row = cloud_new_rows(service, spreadsheet_id, target_sheet, rows)
+        rows_to_append, bottom_start_row, cloud_stats = cloud_new_rows(service, spreadsheet_id, target_sheet, rows)
         if args.insert_position == "top":
             start_row = TOP_INSERT_START_ROW
             insert_writable_cells_at_top(service, spreadsheet_id, target_sheet, len(rows_to_append))
@@ -452,6 +550,11 @@ def main() -> int:
         report["spreadsheet_id"] = spreadsheet_id
         report["city_name"] = city_name
         report["insert_position"] = args.insert_position
+        report.update(cloud_stats)
+        report["inserted_rows"] = len(rows_to_append)
+        report["target_start_row"] = start_row
+        report.update(formula_anchor_report(service, spreadsheet_id, target_sheet, city_name))
+        report.update(readback_report(service, spreadsheet_id, target_sheet, start_row, len(rows_to_append)))
         report["api_result"] = result
     else:
         report = build_report(rows, input_path, target_sheet, args.target_start_row)
@@ -460,9 +563,15 @@ def main() -> int:
             report["spreadsheet_id"] = spreadsheet_id
         report["city_name"] = city_name
         report["insert_position"] = args.insert_position
+        report["local_new_rows"] = report["valid_payload_rows"]
+        report["already_exists_in_cloud"] = None
+        report["rows_to_insert"] = report["valid_payload_rows"]
+        report["inserted_rows"] = 0
+        report["formula_verified"] = None
         if args.insert_position == "top":
             report["write_policy"] = f"Dry-run only. Apply mode inserts cells in {target_sheet}!C:T at row 2, then writes {target_sheet}!C2:T<n>."
 
+    write_json(summary_output, report)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0
 

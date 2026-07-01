@@ -87,6 +87,25 @@ PROJECT_NAME_ALIASES = {
 }
 
 
+class ProjectAliasError(RuntimeError):
+    pass
+
+
+def default_alias_path() -> Path:
+    return Path(__file__).resolve().parent.parent / "references" / "project-name-aliases.json"
+
+
+def load_project_name_aliases(path: Path | None = None) -> dict[str, str]:
+    aliases = dict(PROJECT_NAME_ALIASES)
+    alias_path = path or default_alias_path()
+    if alias_path.exists():
+        loaded = json.loads(alias_path.read_text(encoding="utf-8"))
+        if not isinstance(loaded, dict):
+            raise ValueError(f"Project alias file must contain a JSON object: {alias_path}")
+        aliases.update({str(key): str(value) for key, value in loaded.items()})
+    return aliases
+
+
 def as_float(value: Any) -> float | None:
     if value in (None, ""):
         return None
@@ -208,7 +227,7 @@ def vendor_key(row: dict[str, Any]) -> tuple[str, ...]:
     return tuple(str(row.get(field, "") or "").strip() for field in fields)
 
 
-def transform_record(record: dict[str, Any]) -> dict[str, Any]:
+def transform_record(record: dict[str, Any], project_name_aliases: dict[str, str]) -> dict[str, Any]:
     total_10k = (as_float(record.get("總價元")) or 0) / 10000
     parking_10k = (as_float(record.get("車位總價元")) or 0) / 10000
     unit_price = as_float(record.get("單價元平方公尺"))
@@ -226,7 +245,7 @@ def transform_record(record: dict[str, Any]) -> dict[str, Any]:
     floor_pair = f"{floor}/{total_floor}" if floor or total_floor else ""
     city = CITY_NAME_BY_CODE.get(record.get("_縣市代碼", ""), record.get("_縣市", ""))
     project_name = str(record.get("建案名稱", "") or "")
-    project_name = PROJECT_NAME_ALIASES.get(project_name, project_name)
+    project_name = project_name_aliases.get(project_name, project_name)
     unit = str(record.get("棟及號", "") or "")
     main_building_ratio = main_building_ratio_from_record(record, building_area_sqm)
 
@@ -304,11 +323,44 @@ def trade_month(row: dict[str, Any]) -> str:
     return roc_month(str(row.get("交易日期", "") or ""))
 
 
+def project_names_requiring_alias(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    counts: dict[str, int] = {}
+    samples: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        project_name = str(row.get(PROJECT_HEADER, "") or "").strip()
+        if "?" not in project_name:
+            continue
+        counts[project_name] = counts.get(project_name, 0) + 1
+        samples.setdefault(
+            project_name,
+            {
+                "建案名稱": project_name,
+                "縣市": row.get("縣市", ""),
+                "行政區": row.get("行政區", ""),
+                "建物坐落": row.get("建物坐落", ""),
+                "棟及號": row.get("棟及號", ""),
+                "交易日期": row.get("交易日期", ""),
+                "總價(萬元)": row.get("總價(萬元)", ""),
+            },
+        )
+    return [
+        {
+            "official_name": name,
+            "count": counts[name],
+            "sample": samples[name],
+        }
+        for name in sorted(counts)
+    ]
+
+
 def write_report(
     *,
     existing_rows: list[dict[str, Any]],
     transformed_rows: list[dict[str, Any]],
     new_rows: list[dict[str, Any]],
+    trade_month_filter: str,
+    project_alias_path: Path,
+    unresolved_project_names: list[dict[str, Any]],
     merged_output_path: Path,
     new_output_path: Path,
     output_path: Path,
@@ -325,6 +377,10 @@ def write_report(
         "candidate_lvr_rows": len(transformed_rows),
         "new_rows": len(new_rows),
         "merged_rows": len(existing_rows) + len(new_rows),
+        "trade_month_filter": trade_month_filter,
+        "project_alias_path": str(project_alias_path),
+        "unresolved_project_names": unresolved_project_names,
+        "unresolved_project_name_count": len(unresolved_project_names),
         "new_rows_with_main_building_ratio": sum(1 for row in new_rows if row.get(RATIO_HEADER) not in (None, "")),
         "new_rows_missing_main_building_ratio": sum(1 for row in new_rows if row.get(RATIO_HEADER) in (None, "")),
         "new_rows_output": str(new_output_path),
@@ -359,8 +415,31 @@ def run(args: argparse.Namespace) -> int:
 
     existing_rows = load_existing_rows(workbook_path, args.sheet)
     existing_keys = {vendor_key(row) for row in existing_rows}
+    alias_path = Path(args.project_aliases) if args.project_aliases else default_alias_path()
+    project_name_aliases = load_project_name_aliases(alias_path)
 
-    transformed = [transform_record(record) for record in load_lvr_records(db_path, args.city_code, args.kind)]
+    transformed = [transform_record(record, project_name_aliases) for record in load_lvr_records(db_path, args.city_code, args.kind)]
+    trade_month_filter = str(args.trade_month or "").strip()
+    if trade_month_filter:
+        transformed = [row for row in transformed if trade_month(row) == trade_month_filter]
+    unresolved_project_names = project_names_requiring_alias(transformed)
+    if unresolved_project_names and not args.allow_unknown_project_names:
+        write_report(
+            existing_rows=existing_rows,
+            transformed_rows=transformed,
+            new_rows=[],
+            trade_month_filter=trade_month_filter,
+            project_alias_path=alias_path,
+            unresolved_project_names=unresolved_project_names,
+            merged_output_path=output_path,
+            new_output_path=new_output_path,
+            output_path=report_output_path,
+        )
+        names = ", ".join(item["official_name"] for item in unresolved_project_names)
+        raise ProjectAliasError(
+            f"Unresolved project names contain '?': {names}. "
+            f"Add mappings to {alias_path}, then rerun."
+        )
     new_rows = [row for row in transformed if vendor_key(row) not in existing_keys]
     merged_rows = existing_rows + new_rows
 
@@ -370,6 +449,9 @@ def run(args: argparse.Namespace) -> int:
         existing_rows=existing_rows,
         transformed_rows=transformed,
         new_rows=new_rows,
+        trade_month_filter=trade_month_filter,
+        project_alias_path=alias_path,
+        unresolved_project_names=[],
         merged_output_path=output_path,
         new_output_path=new_output_path,
         output_path=report_output_path,
@@ -423,6 +505,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="MOI city code. Supported detail tabs: A=台北市, F=新北市, H=桃園市, O=新竹市, J=新竹縣, B=台中市, D=台南市, E=高雄市.",
     )
     parser.add_argument("--kind", default="b", help="LVR data kind. b = pre-sale.")
+    parser.add_argument(
+        "--trade-month",
+        default="",
+        help="Optional ROC trade month filter such as 11505. When set, only this trade month is exported.",
+    )
+    parser.add_argument(
+        "--project-aliases",
+        default="",
+        help="JSON mapping of official project names to corrected names. Defaults to references/project-name-aliases.json.",
+    )
+    parser.add_argument(
+        "--allow-unknown-project-names",
+        action="store_true",
+        help="Allow project names containing '?' to pass through without an alias. Default is to stop and ask.",
+    )
     return parser
 
 
