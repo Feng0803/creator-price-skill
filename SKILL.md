@@ -39,10 +39,12 @@ Read `references/google-api-auth.md` only when local Google Sheets API authentic
 
 ## Installed Skill Usage
 
-Run commands from the project root that owns the local data folder, but invoke the bundled scripts from this skill directory. In examples below, set these values for the current user/project:
+Run commands from the project root that owns the local data folder, but invoke the bundled scripts from the installed skill directory. Treat `$SkillDir` as the folder that contains this skill's `SKILL.md`, `scripts/`, and `references/`; do not assume it lives inside the user's project repository. In Codex this is often under `$env:USERPROFILE\.codex\skills\lvr-land-vendor-sheet`; in Claude Code or another agent, use that platform's installed skill/package path.
+
+In examples below, set these values for the current user/project:
 
 ```powershell
-$SkillDir = "$env:USERPROFILE\.codex\skills\lvr-land-vendor-sheet"
+$SkillDir = "<INSTALLED_SKILL_DIR>"
 $DataDir = ".\house_price\data"
 $SpreadsheetId = "<YOUR_GOOGLE_SHEET_ID>"
 $VendorWorkbook = "$DataDir\vendor.xlsx"
@@ -51,7 +53,7 @@ $CityName = "台北市"
 $TargetSheet = "Data"
 ```
 
-Keep Google credentials outside the skill and outside the repository. Use Application Default Credentials on the machine, or pass a local service-account JSON path with `--credentials`.
+Keep Google credentials outside the skill and outside the repository. Use Application Default Credentials on the machine, set `GOOGLE_APPLICATION_CREDENTIALS` to a local service-account JSON path, or pass that path with `--credentials`.
 `config.example.json` is a non-secret template for publishing; copy its values into environment variables or command-line arguments rather than committing a filled-in local config.
 
 To set up or verify local ADC, use `scripts/setup_google_adc.py`. Run it without `--login` to check current ADC status, and only pass `--login` when the user explicitly wants to start Google login.

@@ -88,16 +88,16 @@ Keys -> Add key -> Create new key -> JSON
 請把 JSON 放在 repo 外，例如：
 
 ```text
+<你的憑證資料夾>\lvr-service-account.json
+```
+
+Windows 範例：
+
+```text
 C:\Users\<你的使用者名稱>\secrets\lvr-service-account.json
 ```
 
-不要放在這個 repo 裡：
-
-```text
-C:\Data\school\vibe_coding
-```
-
-也不要提交到 git。
+不要放在專案資料夾或 skill 資料夾裡，也不要提交到 git。
 
 ### 2.5 把 Google Sheet 分享給 Service Account
 
@@ -121,14 +121,19 @@ https://docs.google.com/spreadsheets/d/<SPREADSHEET_ID>/edit
 
 回到這個專案根目錄，安裝 Google API 相關套件：
 
+`<INSTALLED_SKILL_DIR>` 代表平台安裝後的 skill 資料夾，也就是包含 `SKILL.md`、`scripts/`、`references/` 的資料夾。不要寫死成開發時的 `skill_creator\lvr-land-vendor-sheet` 路徑；在 Codex、Claude Code 或其他平台中，請使用該平台提供或安裝後實際存在的 skill/package 路徑。
+
 ```powershell
-pip install -r .\skill_creator\lvr-land-vendor-sheet\scripts\requirements.txt
+$SkillDir = "<INSTALLED_SKILL_DIR>"
+python -m pip install -r "$SkillDir\scripts\requirements.txt"
 ```
 
-如果你要使用既有 virtual environment，請改用該環境的 Python，例如：
+如果你要使用既有 virtual environment，請先把 `$Python` 改成該環境的 Python 路徑：
 
 ```powershell
-C:\Data\school\vibe_coding\shopee-threads-automation\venv\Scripts\python.exe -m pip install -r C:\Data\school\vibe_coding\skill_creator\lvr-land-vendor-sheet\scripts\requirements.txt
+$SkillDir = "<INSTALLED_SKILL_DIR>"
+$Python = "<你的 venv Python 路徑>"
+& $Python -m pip install -r "$SkillDir\scripts\requirements.txt"
 ```
 
 ### 2.7 驗證 Service Account 可以讀取 Google Sheet
@@ -136,13 +141,28 @@ C:\Data\school\vibe_coding\shopee-threads-automation\venv\Scripts\python.exe -m 
 使用 `check_google_auth.py` 驗證：
 
 ```powershell
-python .\skill_creator\lvr-land-vendor-sheet\scripts\check_google_auth.py --spreadsheet-id <SPREADSHEET_ID> --credentials C:\Users\<你的使用者名稱>\secrets\lvr-service-account.json
+$SkillDir = "<INSTALLED_SKILL_DIR>"
+$SpreadsheetId = "<SPREADSHEET_ID>"
+$CredentialPath = "<SERVICE_ACCOUNT_JSON_PATH>"
+
+python "$SkillDir\scripts\check_google_auth.py" --spreadsheet-id $SpreadsheetId --credentials $CredentialPath
 ```
 
-如果使用既有 virtual environment，範例：
+Windows 的 `$CredentialPath` 範例：
 
 ```powershell
-C:\Data\school\vibe_coding\shopee-threads-automation\venv\Scripts\python.exe C:\Data\school\vibe_coding\skill_creator\lvr-land-vendor-sheet\scripts\check_google_auth.py --spreadsheet-id <SPREADSHEET_ID> --credentials C:\Users\<你的使用者名稱>\secrets\lvr-service-account.json
+$CredentialPath = "C:\Users\<你的使用者名稱>\secrets\lvr-service-account.json"
+```
+
+如果使用既有 virtual environment，請先把 `$Python` 改成該環境的 Python 路徑：
+
+```powershell
+$SkillDir = "<INSTALLED_SKILL_DIR>"
+$SpreadsheetId = "<SPREADSHEET_ID>"
+$CredentialPath = "<SERVICE_ACCOUNT_JSON_PATH>"
+$Python = "<你的 venv Python 路徑>"
+
+& $Python "$SkillDir\scripts\check_google_auth.py" --spreadsheet-id $SpreadsheetId --credentials $CredentialPath
 ```
 
 成功時，輸出會看到類似：
@@ -164,7 +184,7 @@ C:\Data\school\vibe_coding\shopee-threads-automation\venv\Scripts\python.exe C:\
 之後請把 JSON 路徑提供給 Codex，執行更新時會使用：
 
 ```powershell
---credentials C:\Users\<你的使用者名稱>\secrets\lvr-service-account.json
+--credentials "<SERVICE_ACCOUNT_JSON_PATH>"
 ```
 
 ### 2.8 如果驗證失敗
