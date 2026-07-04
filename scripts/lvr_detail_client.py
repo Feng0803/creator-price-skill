@@ -7,6 +7,7 @@ import os
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
@@ -232,6 +233,22 @@ PROJECT_NAME_ALIASES = {
     "衡?": "衡岄",
 }
 
+DEFAULT_PROJECT_ALIAS_PATH = Path(__file__).resolve().parent.parent / "references" / "project-name-aliases.json"
+
+
+def load_project_name_aliases(path: str | Path | None = None) -> dict[str, str]:
+    aliases = dict(PROJECT_NAME_ALIASES)
+    alias_path = Path(path) if path else DEFAULT_PROJECT_ALIAS_PATH
+    if alias_path.exists():
+        loaded = json.loads(alias_path.read_text(encoding="utf-8"))
+        if not isinstance(loaded, dict):
+            raise ValueError(f"Project alias file must contain a JSON object: {alias_path}")
+        aliases.update({str(key): str(value) for key, value in loaded.items()})
+    return aliases
+
+
+DEFAULT_PROJECT_NAME_ALIASES = load_project_name_aliases()
+
 
 @dataclass(frozen=True)
 class DetailMatch:
@@ -354,9 +371,10 @@ class MoiQueryPriceClient:
         return data
 
 
-def normalize_text(value: Any) -> str:
+def normalize_text(value: Any, project_name_aliases: dict[str, str] | None = None) -> str:
     text = str(value or "").strip()
-    text = PROJECT_NAME_ALIASES.get(text, text)
+    aliases = DEFAULT_PROJECT_NAME_ALIASES if project_name_aliases is None else project_name_aliases
+    text = aliases.get(text, text)
     return re.sub(r"\s+", "", text)
 
 
@@ -415,10 +433,16 @@ def api_total_area_ping(row: dict[str, Any]) -> float | None:
     return normalize_area(row.get("s"))
 
 
-def is_same_transaction(source_row: dict[str, Any], api_row: dict[str, Any]) -> bool:
-    if normalize_text(source_row.get("建案名稱")) != normalize_text(api_row.get("bn")):
+def is_same_transaction(
+    source_row: dict[str, Any],
+    api_row: dict[str, Any],
+    project_name_aliases: dict[str, str] | None = None,
+) -> bool:
+    source_project = normalize_text(source_row.get("建案名稱"), project_name_aliases)
+    api_project = normalize_text(api_row.get("bn"), project_name_aliases)
+    if source_project != api_project:
         return False
-    if normalize_text(source_row.get("棟及號")) != normalize_text(api_row.get("bu")):
+    if normalize_text(source_row.get("棟及號"), {}) != normalize_text(api_row.get("bu"), {}):
         return False
     if parse_vendor_roc_date(source_row.get("交易日期")) != parse_vendor_roc_date(api_row.get("e")):
         return False
@@ -436,14 +460,22 @@ def is_same_transaction(source_row: dict[str, Any], api_row: dict[str, Any]) -> 
     return True
 
 
-def find_detail_match(source_row: dict[str, Any], api_rows: Iterable[dict[str, Any]]) -> DetailMatch | None:
+def find_detail_match(
+    source_row: dict[str, Any],
+    api_rows: Iterable[dict[str, Any]],
+    project_name_aliases: dict[str, str] | None = None,
+) -> DetailMatch | None:
     matches: list[DetailMatch] = []
     for api_row in api_rows:
         ratio = normalize_ratio(api_row.get("bs"))
         if ratio is None:
             continue
-        if is_same_transaction(source_row, api_row):
+        if is_same_transaction(source_row, api_row, project_name_aliases):
             matches.append(DetailMatch(source_row=source_row, api_row=api_row, ratio=ratio))
     if len(matches) == 1:
         return matches[0]
+    if matches:
+        ratios = {match.ratio for match in matches}
+        if len(ratios) == 1:
+            return matches[0]
     return None
