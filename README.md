@@ -117,7 +117,7 @@ https://docs.google.com/spreadsheets/d/<SPREADSHEET_ID>/edit
 
 如果沒有把 Sheet 分享給 service account，驗證和寫入都會失敗。
 
-### 2.6 安裝 Python 依賴
+### 2.6 安裝 Python 依賴 -- 底下可交給AI完成
 
 回到這個專案根目錄，安裝 Google API 相關套件：
 
