@@ -11,9 +11,11 @@ from typing import Any
 
 from lvr_detail_client import (
     CITY_CODE_BY_CITY_NAME,
+    DEFAULT_PROJECT_ALIAS_PATH,
     MoiQueryPriceClient,
     TOWN_CODE_BY_CITY_AND_NAME,
     find_detail_match,
+    load_project_name_aliases,
     make_sale_query_payload,
     parse_vendor_roc_date,
     row_month,
@@ -41,7 +43,39 @@ def write_csv(path: Path, fieldnames: list[str], rows: list[dict[str, Any]]) -> 
 def load_cache(path: Path) -> dict[str, list[dict[str, Any]]]:
     if not path.exists():
         return {}
-    return json.loads(path.read_text(encoding="utf-8"))
+    cache = json.loads(path.read_text(encoding="utf-8"))
+    return migrate_legacy_cache_keys(cache)
+
+
+def cache_row_identity(row: dict[str, Any]) -> str:
+    return json.dumps(row, ensure_ascii=False, sort_keys=True)
+
+
+def merge_cache_rows(
+    primary_rows: list[dict[str, Any]],
+    extra_rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    merged = list(primary_rows)
+    seen = {cache_row_identity(row) for row in merged}
+    for row in extra_rows:
+        identity = cache_row_identity(row)
+        if identity not in seen:
+            merged.append(row)
+            seen.add(identity)
+    return merged
+
+
+def migrate_legacy_cache_keys(cache: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[str, Any]]]:
+    for cache_key, rows in list(cache.items()):
+        parts = cache_key.split("|")
+        if len(parts) != 4:
+            continue
+        town_code, roc_year, roc_month, ptype = parts
+        if not town_code or not town_code[0].isalpha() or not town_code[1:].isdigit():
+            continue
+        migrated_key = "|".join((town_code[0], town_code, roc_year, roc_month, ptype))
+        cache[migrated_key] = merge_cache_rows(cache.get(migrated_key, []), rows)
+    return cache
 
 
 def save_cache(path: Path, cache: dict[str, list[dict[str, Any]]]) -> None:
@@ -154,6 +188,8 @@ def run(args: argparse.Namespace) -> int:
     )
     cache_path = Path(args.cache) if args.cache else detail_cache_dir / "query_price_cache.json"
     report_path = Path(args.report) if args.report else detail_cache_dir / "detail_ratio_report.json"
+    project_alias_path = Path(args.project_aliases) if args.project_aliases else DEFAULT_PROJECT_ALIAS_PATH
+    project_name_aliases = load_project_name_aliases(project_alias_path)
 
     fieldnames, rows = read_csv(input_path)
     if RATIO_HEADER not in fieldnames:
@@ -201,7 +237,7 @@ def run(args: argparse.Namespace) -> int:
                 continue
             if args.overwrite:
                 row[RATIO_HEADER] = ""
-            match = find_detail_match(row, api_rows)
+            match = find_detail_match(row, api_rows, project_name_aliases)
             if not match:
                 unmatched.append(row)
                 continue
@@ -215,6 +251,7 @@ def run(args: argparse.Namespace) -> int:
         "input": str(input_path),
         "output": str(output_path),
         "cache": str(cache_path),
+        "project_alias_path": str(project_alias_path),
         "rows": len(rows),
         "groups_queried": len(grouped),
         "query_counts": query_counts,
@@ -261,6 +298,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output", default=None)
     parser.add_argument("--cache", default=None)
     parser.add_argument("--report", default=None)
+    parser.add_argument(
+        "--project-aliases",
+        default="",
+        help="JSON mapping of official project names to corrected names. Defaults to references/project-name-aliases.json.",
+    )
     parser.add_argument(
         "--ptype",
         default="1,2,3,4,6,7",

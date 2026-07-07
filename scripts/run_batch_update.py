@@ -206,6 +206,8 @@ def run_city(
                 detail_command.append("--overwrite")
             if args.refresh_details:
                 detail_command.append("--refresh")
+            if args.project_aliases:
+                detail_command.extend(["--project-aliases", args.project_aliases])
             run_command(
                 detail_command,
                 log_path=logs_dir / f"{city_file_stem}_detail_ratio.log",
