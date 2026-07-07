@@ -2,7 +2,7 @@
 
 這份文件給使用 `lvr-land-vendor-sheet` skill 的人看。目標是把內政部實價登錄預售屋資料整理成廠商 Google Sheet 的格式，先 dry-run 檢查，再經確認後寫入。
 
-正式寫入前一定要先 dry-run。不要要求 Codex 直接 apply。
+正式寫入前一定要先 dry-run。不要要求 AI 直接 apply。
 
 ## 這個 skill 會做什麼
 
