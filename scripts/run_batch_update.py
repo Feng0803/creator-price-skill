@@ -328,6 +328,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Replace existing ratio values with QueryPrice official values when available.",
     )
     parser.add_argument("--summary-output", default=None)
+    parser.add_argument(
+        "--sync-local-after-apply",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="After a fully successful apply, export and validate the cloud workbook into --workbook. Default: enabled.",
+    )
+    parser.add_argument(
+        "--workbook-backup-dir",
+        default=None,
+        help="Backup folder used before replacing the local workbook after apply.",
+    )
     return parser
 
 
@@ -382,9 +393,54 @@ def main() -> int:
         for city_name in city_names
     ]
     batch_summary = build_batch_summary(args, city_summaries, summary_output)
+    local_sync: dict[str, Any] = {
+        "status": "not_requested",
+        "workbook": str(workbook),
+    }
+    if args.mode == "apply" and args.sync_local_after_apply:
+        if batch_summary["failed_count"]:
+            local_sync["status"] = "skipped_city_failures"
+        else:
+            sync_summary = processed_dir / "vendor_workbook_sync_summary.json"
+            sync_command = [
+                sys.executable,
+                str(script_dir() / "sync_vendor_workbook.py"),
+                "--spreadsheet-id",
+                args.spreadsheet_id,
+                "--workbook",
+                str(workbook),
+                "--summary-output",
+                str(sync_summary),
+            ]
+            if args.credentials:
+                sync_command.extend(["--credentials", args.credentials])
+            if args.workbook_backup_dir:
+                sync_command.extend(["--backup-dir", args.workbook_backup_dir])
+            try:
+                run_command(
+                    sync_command,
+                    log_path=logs_dir / "sync_vendor_workbook.log",
+                )
+                local_sync = load_json(sync_summary)
+            except Exception as exc:
+                failed_sync = load_json(sync_summary)
+                local_sync = {
+                    "status": "failed",
+                    "workbook": str(workbook),
+                    "error": str(exc),
+                }
+                if failed_sync.get("status") == "failed":
+                    local_sync.update(failed_sync)
+
+    batch_summary["local_workbook_sync"] = local_sync
+    batch_summary["status"] = (
+        "ok"
+        if batch_summary["failed_count"] == 0 and local_sync.get("status") != "failed"
+        else "failed"
+    )
     write_json(summary_output, batch_summary)
     print(json.dumps(batch_summary, ensure_ascii=False, indent=2))
-    return 1 if batch_summary["failed_count"] else 0
+    return 1 if batch_summary["status"] == "failed" else 0
 
 
 if __name__ == "__main__":

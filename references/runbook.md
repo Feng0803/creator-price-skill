@@ -33,6 +33,8 @@ Expected local outputs:
 <data-dir>/processed/vendor_data_new_rows_with_detail_ratio.csv
 <data-dir>/processed/vendor_update_report.json
 <data-dir>/processed/detail_cache/detail_ratio_report.json
+<data-dir>/processed/vendor_workbook_sync_summary.json
+<data-dir>/workbook_backups/vendor_<timestamp>.xlsx
 ```
 
 ## Live Google Sheet Update
@@ -62,6 +64,7 @@ Target range: <TargetSheet>!C2:T<end>
 10. Re-read inserted rows and formula output columns.
 11. Re-read `Progress!A2:Z5`.
 12. Re-read one vendor tab such as `創意家!A1:AA10`.
+13. When every requested city succeeds, export the complete cloud workbook with `scripts/sync_vendor_workbook.py`, validate it, preserve the current local workbook in `workbook_backups`, and install the cloud snapshot as `vendor.xlsx`. Do not replace the local file after a partial or ambiguous apply failure.
 
 Google Sheets API apply command:
 
@@ -69,7 +72,13 @@ Google Sheets API apply command:
 python "$SkillDir\scripts\update_google_sheet.py" --data-dir "$DataDir" --input "$DataDir\processed\vendor_data_new_rows_with_detail_ratio.csv" --spreadsheet-id "$SpreadsheetId" --target-sheet "$TargetSheet" --city-name "$CityName" --apply
 ```
 
-`--insert-position top` is the default. It inserts cells only in `<TargetSheet>!C:T`, not entire rows. Apply mode then resets the array formula anchors in `<TargetSheet>!A2:B2` and `<TargetSheet>!U2:Y2` so their references still start at row 2.
+`--insert-position top` is the default. It inserts cells only in `<TargetSheet>!C:T`, not entire rows. Apply mode then resets the array formula anchors in `<TargetSheet>!A2:B2` and `<TargetSheet>!U2:Y2` so their references still start at row 2. Successful batch apply runs synchronize the local workbook by default; pass `--no-sync-local-after-apply` only for an explicitly cloud-only operation.
+
+Standalone synchronization after a manually recovered apply:
+
+```powershell
+python "$SkillDir\scripts\sync_vendor_workbook.py" --spreadsheet-id "$SpreadsheetId" --workbook "$VendorWorkbook" --credentials "<SERVICE_ACCOUNT_JSON>"
+```
 
 Authentication options:
 
@@ -97,10 +106,11 @@ If these packages or credentials are unavailable, use Codex's Google Sheets conn
 - Never write `Progress`.
 - Preserve number/date formats where possible.
 - Use dry-run for row count, target range, min/max trade month, and top project names.
+- Replace `vendor.xlsx` only after the exported cloud XLSX passes sheet, header, `Progress` formula, and nondecreasing-row validation; retain the previous file under `workbook_backups`.
 
 ## Schedule
 
-The MOI Open Data current batch is designed around public release dates on the 1st, 11th, and 21st of each month. Schedule updates after those dates, or run monthly if lower latency is enough.
+The MOI Open Data current batch is designed around public release dates on the 1st, 11th, and 21st of each month. Schedule updates after those dates, or run monthly if lower latency is enough. A scheduled apply must leave local sync enabled so the next dry-run compares against the newest cloud snapshot.
 
 Windows Task Scheduler baseline:
 
@@ -124,3 +134,4 @@ Windows Task Scheduler baseline:
 | Newly inserted rows missing formula-derived city/month/area fields | Check whether `Data!A2:B2` or `Data!U2:Y2` formulas shifted from row 2 to the old first data row; reset the formula anchors |
 | New rows duplicate existing rows | Recheck business dedupe key construction |
 | `主建物佔比` blank | For pre-sale rows, inspect `detail_ratio_report.json`; if MOI QueryPrice `bs` is blank or no official match exists, leave the field blank |
+| Local `vendor.xlsx` is stale | Run `sync_vendor_workbook.py`; inspect `vendor_workbook_sync_summary.json` and keep the previous snapshot in `workbook_backups` |

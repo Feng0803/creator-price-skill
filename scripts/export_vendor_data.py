@@ -7,6 +7,7 @@ import os
 import re
 import sqlite3
 import sys
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -222,9 +223,34 @@ def main_building_ratio_from_record(record: dict[str, Any], building_area_sqm: f
     return ""
 
 
+def normalized_price_key(value: Any) -> str:
+    text = str(value or "").strip().replace(",", "")
+    if not text:
+        return ""
+    try:
+        return format(Decimal(text).normalize(), "f")
+    except InvalidOperation:
+        return text
+
+
 def vendor_key(row: dict[str, Any]) -> tuple[str, ...]:
     fields = ["縣市", "行政區", "建案名稱", "建物坐落", "棟及號", "交易日期", "總價(萬元)"]
-    return tuple(str(row.get(field, "") or "").strip() for field in fields)
+    return tuple(
+        normalized_price_key(row.get(field))
+        if field == "總價(萬元)"
+        else str(row.get(field, "") or "").strip()
+        for field in fields
+    )
+
+
+def writable_key(row: dict[str, Any]) -> tuple[str, ...]:
+    fields = ["建案名稱", "建物坐落", "棟及號", "交易日期", "總價(萬元)"]
+    return tuple(
+        normalized_price_key(row.get(field))
+        if field == "總價(萬元)"
+        else str(row.get(field, "") or "").strip()
+        for field in fields
+    )
 
 
 def transform_record(record: dict[str, Any], project_name_aliases: dict[str, str]) -> dict[str, Any]:
@@ -415,6 +441,7 @@ def run(args: argparse.Namespace) -> int:
 
     existing_rows = load_existing_rows(workbook_path, args.sheet)
     existing_keys = {vendor_key(row) for row in existing_rows}
+    existing_writable_keys = {writable_key(row) for row in existing_rows}
     alias_path = Path(args.project_aliases) if args.project_aliases else default_alias_path()
     project_name_aliases = load_project_name_aliases(alias_path)
 
@@ -440,7 +467,12 @@ def run(args: argparse.Namespace) -> int:
             f"Unresolved project names contain '?': {names}. "
             f"Add mappings to {alias_path}, then rerun."
         )
-    new_rows = [row for row in transformed if vendor_key(row) not in existing_keys]
+    new_rows = [
+        row
+        for row in transformed
+        if vendor_key(row) not in existing_keys
+        and writable_key(row) not in existing_writable_keys
+    ]
     merged_rows = existing_rows + new_rows
 
     write_rows(merged_rows, output_path)

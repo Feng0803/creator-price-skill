@@ -71,7 +71,7 @@ Use this key before appending to the vendor sheet:
 縣市 + 行政區 + 建案名稱 + 建物坐落 + 棟及號 + 交易日期 + 總價(萬元)
 ```
 
-This avoids duplicate imports while still allowing multiple same-day project transactions.
+This avoids duplicate imports while still allowing multiple same-day project transactions. When reading a Google-exported XLSX, formula-derived city or district cached values may be missing or differ from the official district string. Within an already selected city tab, also compare the compact stable key `建案名稱 + 建物坐落 + 棟及號 + 交易日期 + 總價(萬元)`, normalizing numeric prices such as `1810` and `1810.0` to the same value.
 
 ## Main Building Ratio
 

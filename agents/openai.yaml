@@ -1,4 +1,4 @@
 interface:
   display_name: "LVR Land Vendor Sheet"
-  short_description: "Update supported city pre-sale LVR data into the vendor Google Sheet."
-  default_prompt: "Use $lvr-land-vendor-sheet to update the latest pre-sale real-price registration data for a supported city tab."
+  short_description: "Update and sync vendor LVR city data."
+  default_prompt: "Use $lvr-land-vendor-sheet to update supported-city LVR data and synchronize the verified cloud workbook locally."

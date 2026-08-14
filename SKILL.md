@@ -1,6 +1,6 @@
 ---
 name: lvr-land-vendor-sheet
-description: Download Taiwan MOI real-price registration LVR land Open Data, normalize pre-sale housing records for Taipei, New Taipei, Taoyuan, Hsinchu City, Hsinchu County, Taichung, Tainan, or Kaohsiung, map official fields into the vendor Google Sheet or Excel city-tab Data format, deduplicate rows, validate formulas, and update the vendor workbook. Use when the user asks to update, inspect, automate, or troubleshoot the vendor real-price-registration Google Sheet or Excel workbook for those city tabs.
+description: Download Taiwan MOI real-price registration LVR land Open Data, normalize supported-city pre-sale housing records, update and validate the vendor Google Sheet, and synchronize a verified cloud XLSX snapshot back to the local vendor workbook. Use when the user asks to update, inspect, sync, automate, or troubleshoot the vendor real-price-registration Google Sheet or Excel workbook for Taipei, New Taipei, Taoyuan, Hsinchu City, Hsinchu County, Taichung, Tainan, or Kaohsiung.
 ---
 
 # LVR Land Vendor Sheet
@@ -13,6 +13,7 @@ Use this skill to maintain the vendor real-price-registration workbook for suppo
 - Official seasonal ZIP pattern: `https://plvr.land.moi.gov.tw/DownloadSeason?season=<ROC_SEASON>&type=zip&fileName=lvr_landcsv.zip`
 - Target Google Sheet ID: user-provided with `--spreadsheet-id` or `LVR_VENDOR_SPREADSHEET_ID`
 - Target detail tabs: `Data` for 台北市, then `新北市`, `桃園市`, `新竹市`, `新竹縣`, `台中市`, `台南市`, `高雄市`
+- Local workbook: after a fully successful apply, export and validate the cloud workbook, back up the existing file, then replace the configured `vendor.xlsx` snapshot.
 
 ## Supported Cities
 
@@ -105,10 +106,11 @@ Target range: <TargetSheet>!C2:T<end>
 13. Immediately after top insertion, verify or reset the array formula anchors in `<TargetSheet>!A2:B2` and `<TargetSheet>!U2:Y2`; their formulas must still reference row 2 ranges such as `E2:E`, `C2:C`, `F2:F`, and `L2:L`, not shifted ranges such as `E83:E`.
 14. Preserve formula columns `<TargetSheet>!A:B` and `<TargetSheet>!U:Y` except for this explicit formula-anchor repair.
 15. Re-read `<TargetSheet>` after writing; also re-read `Progress` and one vendor summary tab when updating `Data`.
+16. After every requested city succeeds, run `scripts/sync_vendor_workbook.py` to export the complete cloud workbook, validate required sheets and headers, preserve a timestamped backup, and replace the configured local `vendor.xlsx`. Skip local replacement when any city or workbook validation fails.
 
 ## Safety Rules
 
-- Never overwrite the original Excel file.
+- Never replace the local Excel file without first preserving the existing file in a timestamped backup. Validate the downloaded XLSX before replacement and restore the backup if installation fails.
 - Never overwrite the whole `<TargetSheet>!A:Y` range in Google Sheets.
 - Do not write data values into `<TargetSheet>!A:B` or `<TargetSheet>!U:Y`; these are formula-driven. Only rewrite `A2:B2` and `U2:Y2` when repairing their array formula anchors after top insertion.
 - Do not insert whole sheet rows above row 2. Insert cells only in `<TargetSheet>!C:T`, otherwise the `ARRAYFORMULA` cells in `A:B` and `U:Y` can be pushed down and broken.
@@ -156,7 +158,13 @@ python "$SkillDir\scripts\update_google_sheet.py" --data-dir "$DataDir" --input 
 
 `--apply` uses Google Application Default Credentials by default. Pass `--credentials path\to\service-account.json` when using a service account. Share the target Google Sheet with the service-account email before running. Do not commit credential files.
 
-Top insertion is the default. Apply mode first inserts cells in `<TargetSheet>!C:T` at row 2, shifts existing `C:T` data down, and writes the new records into `<TargetSheet>!C2:T<n>`. It does not insert whole rows.
+Top insertion is the default. Apply mode first inserts cells in `<TargetSheet>!C:T` at row 2, shifts existing `C:T` data down, and writes the new records into `<TargetSheet>!C2:T<n>`. It does not insert whole rows. A fully successful `run_batch_update.py --mode apply` then synchronizes the verified cloud workbook into the configured local workbook by default. Use `--no-sync-local-after-apply` only when the user explicitly wants to keep the local snapshot unchanged.
+
+Run a standalone cloud-to-local sync when an apply required manual recovery or when only the local snapshot is stale:
+
+```powershell
+python "$SkillDir\scripts\sync_vendor_workbook.py" --spreadsheet-id "$SpreadsheetId" --workbook "$VendorWorkbook" --credentials "<SERVICE_ACCOUNT_JSON>"
+```
 
 Install apply-mode dependencies when needed:
 
@@ -185,3 +193,4 @@ python "$SkillDir\scripts\probe_lvr_detail.py" --project 元利四季莊園 --un
 - Confirm `Progress!A2` still contains `SORT(UNIQUE(Data!A2:Y),21,0)`.
 - Confirm `<TargetSheet>!A2:B2` and `<TargetSheet>!U2:Y2` formulas still start from row 2 references after insertion.
 - Confirm at least one vendor summary tab still returns numeric totals.
+- Confirm the synchronized local workbook has all required tabs, exact 25-column detail headers, the expected `Progress!A2` formula, and detail-row counts that do not decrease unless explicitly approved.
