@@ -83,11 +83,15 @@ def save_cache(path: Path, cache: dict[str, list[dict[str, Any]]]) -> None:
     path.write_text(json.dumps(cache, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def group_key(row: dict[str, Any]) -> tuple[str, str, str, str] | None:
+def group_key(
+    row: dict[str, Any],
+    town_codes: dict[str, dict[str, str]] | None = None,
+) -> tuple[str, str, str, str] | None:
     city_name = str(row.get("縣市", "") or "").strip()
     city_code = CITY_CODE_BY_CITY_NAME.get(city_name)
     district = str(row.get("行政區", "") or "").strip()
-    town_code = TOWN_CODE_BY_CITY_AND_NAME.get(city_code or "", {}).get(district)
+    town_map = town_codes if town_codes is not None else TOWN_CODE_BY_CITY_AND_NAME
+    town_code = town_map.get(city_code or "", {}).get(district)
     month = row_month(row.get("交易年月") or row.get("交易日期"))
     if not city_code or not town_code or not month:
         return None
@@ -196,17 +200,28 @@ def run(args: argparse.Namespace) -> int:
         raise ValueError(f"Input CSV is missing {RATIO_HEADER!r}: {input_path}")
 
     cache = load_cache(cache_path)
+    client = MoiQueryPriceClient(timeout=args.timeout)
+    client.warm_up()
+
+    selected_city_codes = sorted(
+        {
+            CITY_CODE_BY_CITY_NAME.get(str(row.get("縣市", "") or "").strip(), "")
+            for row in rows
+        }
+        - {""}
+    )
+    town_codes = {
+        city_code: client.town_codes(city_code)
+        for city_code in selected_city_codes
+    }
     grouped: dict[tuple[str, str, str, str], list[dict[str, Any]]] = defaultdict(list)
     skipped_no_group: list[dict[str, Any]] = []
     for row in rows:
-        key = group_key(row)
+        key = group_key(row, town_codes)
         if key is None:
             skipped_no_group.append(row)
             continue
         grouped[key].append(row)
-
-    client = MoiQueryPriceClient(timeout=args.timeout)
-    client.warm_up()
 
     updated = 0
     already_had_ratio = 0
@@ -262,6 +277,7 @@ def run(args: argparse.Namespace) -> int:
         "already_had_ratio_skipped": already_had_ratio,
         "unmatched": len(unmatched),
         "skipped_no_group": len(skipped_no_group),
+        "town_codes_loaded_for": selected_city_codes,
         "unmatched_samples": [
             {
                 "建案名稱": row.get("建案名稱", ""),

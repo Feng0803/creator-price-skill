@@ -15,24 +15,21 @@ import requests
 from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
+from city_config import CITY_ALIASES, CITY_CONFIGS
+
 
 MOI_HOST = "lvr.land.moi.gov.tw"
 MOI_BASE_URL = f"https://{MOI_HOST}"
 SQM_PER_PING = 3.305785
 
-CITY_CODE_BY_CITY_NAME = {
-    "台北市": "A",
-    "臺北市": "A",
-    "新北市": "F",
-    "桃園市": "H",
-    "新竹市": "O",
-    "新竹縣": "J",
-    "台中市": "B",
-    "臺中市": "B",
-    "台南市": "D",
-    "臺南市": "D",
-    "高雄市": "E",
-}
+CITY_CODE_BY_CITY_NAME = {name: config.city_code for name, config in CITY_CONFIGS.items()}
+CITY_CODE_BY_CITY_NAME.update(
+    {
+        alias: CITY_CONFIGS[canonical].city_code
+        for alias, canonical in CITY_ALIASES.items()
+        if canonical in CITY_CONFIGS
+    }
+)
 
 TOWN_CODE_BY_CITY_AND_NAME = {
     "A": {
@@ -358,6 +355,28 @@ class MoiQueryPriceClient:
     def warm_up(self) -> None:
         response = self.session.get(f"{MOI_BASE_URL}/jsp/index.jsp", timeout=self.timeout)
         response.raise_for_status()
+
+    def town_codes(self, city_code: str) -> dict[str, str]:
+        response = self.session.get(
+            f"{MOI_BASE_URL}/SERVICE/CITY/{city_code}/",
+            timeout=self.timeout,
+        )
+        response.raise_for_status()
+        data = response.json()
+        if not isinstance(data, list):
+            raise ValueError(f"Unexpected MOI city response: {type(data).__name__}")
+
+        output: dict[str, str] = {}
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            title = str(item.get("title") or "").strip()
+            code = str(item.get("code") or "").strip()
+            if title and code:
+                output[title] = code
+        if not output:
+            raise ValueError(f"MOI returned no town codes for city {city_code}.")
+        return output
 
     def query_price(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
         plaintext = _moi_json_dumps(payload)

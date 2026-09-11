@@ -247,12 +247,14 @@ def cloud_new_rows(
     target_sheet: str,
     rows: list[dict[str, str]],
 ) -> tuple[list[dict[str, str]], int, dict[str, Any]]:
-    sheet_rows = sheet_values(service, spreadsheet_id, f"{target_sheet}!A:Y")
+    # Dedupe only needs the seven business-key columns. Avoid transferring the
+    # full 25-column data set for every city on every run.
+    sheet_rows = sheet_values(service, spreadsheet_id, f"{target_sheet}!A:G")
     if not sheet_rows:
-        raise SystemExit(f"Cloud sheet {target_sheet}!A:Y is empty or unreadable.")
+        raise SystemExit(f"Cloud sheet {target_sheet}!A:G is empty or unreadable.")
 
     headers = [str(value or "") for value in sheet_rows[0]]
-    if headers[: len(VENDOR_HEADERS)] != VENDOR_HEADERS:
+    if headers[:7] != VENDOR_HEADERS[:7]:
         raise SystemExit(f"Cloud {target_sheet} header does not match expected vendor schema.")
 
     existing_rows = [row_dict_from_values(headers, values) for values in sheet_rows[1:]]
@@ -470,7 +472,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--target-sheet",
         default=DEFAULT_DATA_SHEET,
-        help="Target detail tab. Use Data for 台北市, or a city tab such as 新北市, 桃園市, 新竹市, 新竹縣, 台中市, 台南市, 高雄市.",
+        help="Target detail tab. Independent city spreadsheets use Data.",
     )
     parser.add_argument(
         "--city-name",
@@ -498,7 +500,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--apply",
         action="store_true",
-        help="Write valid new rows to Google Sheets after reading the cloud Data sheet for dedupe.",
+        help="Write valid new rows; normally performs cloud dedupe unless --pre-deduped is set.",
+    )
+    parser.add_argument(
+        "--pre-deduped",
+        action="store_true",
+        help="Trust that the input was just filtered against this target's A:G; skip a second full dedupe read.",
     )
     return parser
 
@@ -535,7 +542,22 @@ def main() -> int:
         if not spreadsheet_id:
             raise SystemExit("Missing spreadsheet id. Pass --spreadsheet-id or set LVR_VENDOR_SPREADSHEET_ID.")
         service = build_sheets_service(args.credentials)
-        rows_to_append, bottom_start_row, cloud_stats = cloud_new_rows(service, spreadsheet_id, target_sheet, rows)
+        if args.pre_deduped:
+            rows_to_append = valid_payload_rows(rows)
+            bottom_start_row = args.target_start_row
+            cloud_stats = {
+                "local_new_rows": len(rows_to_append),
+                "already_exists_in_cloud": None,
+                "rows_to_insert": len(rows_to_append),
+                "cloud_dedupe_performed": False,
+                "pre_deduped_input": True,
+            }
+        else:
+            rows_to_append, bottom_start_row, cloud_stats = cloud_new_rows(
+                service, spreadsheet_id, target_sheet, rows
+            )
+            cloud_stats["cloud_dedupe_performed"] = True
+            cloud_stats["pre_deduped_input"] = False
         if args.insert_position == "top":
             start_row = TOP_INSERT_START_ROW
             insert_writable_cells_at_top(service, spreadsheet_id, target_sheet, len(rows_to_append))
@@ -558,21 +580,56 @@ def main() -> int:
         report["api_result"] = result
     else:
         report = build_report(rows, input_path, target_sheet, args.target_start_row)
-        write_payload(rows, payload_output, target_sheet)
-        if spreadsheet_id:
+        report["cloud_dedupe_performed"] = False
+        rows_for_payload = valid_payload_rows(rows)
+        if args.pre_deduped:
+            report["pre_deduped_input"] = True
+            report["local_new_rows"] = len(rows_for_payload)
+            report["already_exists_in_cloud"] = None
+            report["rows_to_insert"] = len(rows_for_payload)
+            report["formula_verified"] = None
+            start_row = args.target_start_row
+            target_end_row = start_row + len(rows_for_payload) - 1 if rows_for_payload else start_row
+            report["target_start_row"] = start_row
+            report["target_range"] = f"{target_sheet}!C{start_row}:T{target_end_row}"
+            if spreadsheet_id:
+                report["spreadsheet_id"] = spreadsheet_id
+        elif spreadsheet_id:
+            service = build_sheets_service(args.credentials)
+            rows_for_payload, bottom_start_row, cloud_stats = cloud_new_rows(
+                service, spreadsheet_id, target_sheet, rows
+            )
+            report.update(cloud_stats)
+            report["cloud_dedupe_performed"] = True
+            report["bottom_start_row"] = bottom_start_row
+            start_row = TOP_INSERT_START_ROW if args.insert_position == "top" else bottom_start_row
+            target_end_row = start_row + len(rows_for_payload) - 1 if rows_for_payload else start_row
+            report["target_start_row"] = start_row
+            report["target_range"] = f"{target_sheet}!C{start_row}:T{target_end_row}"
+            report.update(formula_anchor_report(service, spreadsheet_id, target_sheet, city_name))
             report["spreadsheet_id"] = spreadsheet_id
+            report["pre_deduped_input"] = False
+        else:
+            report["local_new_rows"] = report["valid_payload_rows"]
+            report["already_exists_in_cloud"] = None
+            report["rows_to_insert"] = report["valid_payload_rows"]
+            report["formula_verified"] = None
+            report["pre_deduped_input"] = False
+        write_payload(rows_for_payload, payload_output, target_sheet)
         report["city_name"] = city_name
         report["insert_position"] = args.insert_position
-        report["local_new_rows"] = report["valid_payload_rows"]
-        report["already_exists_in_cloud"] = None
-        report["rows_to_insert"] = report["valid_payload_rows"]
         report["inserted_rows"] = 0
-        report["formula_verified"] = None
         if args.insert_position == "top":
             report["write_policy"] = f"Dry-run only. Apply mode inserts cells in {target_sheet}!C:T at row 2, then writes {target_sheet}!C2:T<n>."
 
     write_json(summary_output, report)
     print(json.dumps(report, ensure_ascii=False, indent=2))
+    if args.apply and not report.get("formula_verified"):
+        return 2
+    if args.apply and report.get("inserted_rows") and not (
+        report.get("first_inserted_row_has_data") and report.get("last_inserted_row_has_data")
+    ):
+        return 2
     return 0
 
 

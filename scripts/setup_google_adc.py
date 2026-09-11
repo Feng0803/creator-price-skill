@@ -11,6 +11,10 @@ from check_google_auth import spreadsheet_summary
 from update_google_sheet import build_sheets_service
 
 
+SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets"
+CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
+
+
 def run_gcloud(args: list[str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["gcloud", *args],
@@ -79,6 +83,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Pass --no-launch-browser to gcloud login for remote/headless terminals.",
     )
+    parser.add_argument(
+        "--client-id-file",
+        default="",
+        help="Desktop OAuth client JSON required when requesting the Google Sheets scope.",
+    )
     return parser
 
 
@@ -100,7 +109,20 @@ def main() -> int:
         return 2
 
     if args.login:
-        login_args = ["auth", "application-default", "login"]
+        if not args.client_id_file:
+            result["next_step"] = (
+                "Sheets is outside gcloud's default ADC scopes. Pass --client-id-file with a Desktop OAuth "
+                "client JSON, or use --credentials with a service-account JSON."
+            )
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 2
+        login_args = [
+            "auth",
+            "application-default",
+            "login",
+            f"--client-id-file={args.client_id_file}",
+            f"--scopes={SHEETS_SCOPE},{CLOUD_PLATFORM_SCOPE}",
+        ]
         if args.no_launch_browser:
             login_args.append("--no-launch-browser")
         login = run_gcloud(login_args)
@@ -118,7 +140,10 @@ def main() -> int:
         args.spreadsheet_id is None or bool(result["adc"].get("can_read_spreadsheet"))
     )
     if not result["ok"] and not args.login:
-        result["next_step"] = "Run this script again with --login, or configure GOOGLE_APPLICATION_CREDENTIALS for a service account."
+        result["next_step"] = (
+            "Use --credentials with a service-account JSON, or rerun with --login --client-id-file "
+            "<desktop-oauth-client.json> to grant the Google Sheets scope."
+        )
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result["ok"] else 1
 

@@ -1,4 +1,4 @@
 interface:
   display_name: "LVR Land Vendor Sheet"
-  short_description: "Update supported city pre-sale LVR data into the vendor Google Sheet."
-  default_prompt: "Use $lvr-land-vendor-sheet to update the latest pre-sale real-price registration data for a supported city tab."
+  short_description: "Update each Taiwan county or city in its own Google Sheet."
+  default_prompt: "Use $lvr-land-vendor-sheet to dry-run the latest pre-sale LVR updates for selected Taiwan counties or cities against their independent Google Sheets."

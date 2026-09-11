@@ -57,13 +57,27 @@ VENDOR_HEADERS = [
 
 CITY_NAME_BY_CODE = {
     "A": "台北市",
-    "F": "新北市",
-    "H": "桃園市",
-    "O": "新竹市",
-    "J": "新竹縣",
     "B": "台中市",
+    "C": "基隆市",
     "D": "台南市",
     "E": "高雄市",
+    "F": "新北市",
+    "G": "宜蘭縣",
+    "H": "桃園市",
+    "I": "嘉義市",
+    "J": "新竹縣",
+    "K": "苗栗縣",
+    "M": "南投縣",
+    "N": "彰化縣",
+    "O": "新竹市",
+    "P": "雲林縣",
+    "Q": "嘉義縣",
+    "T": "屏東縣",
+    "U": "花蓮縣",
+    "V": "台東縣",
+    "W": "金門縣",
+    "X": "澎湖縣",
+    "Z": "連江縣",
 }
 
 CITY_NAME_VARIANTS = (
@@ -73,6 +87,21 @@ CITY_NAME_VARIANTS = (
     "桃園市",
     "新竹市",
     "新竹縣",
+    "基隆市",
+    "宜蘭縣",
+    "嘉義市",
+    "苗栗縣",
+    "南投縣",
+    "彰化縣",
+    "雲林縣",
+    "嘉義縣",
+    "屏東縣",
+    "花蓮縣",
+    "臺東縣",
+    "台東縣",
+    "金門縣",
+    "澎湖縣",
+    "連江縣",
     "臺中市",
     "台中市",
     "臺南市",
@@ -407,13 +436,13 @@ def run(args: argparse.Namespace) -> int:
         else processed_dir / "vendor_update_report.json"
     )
 
-    if not workbook_path.exists():
+    if not args.skip_workbook_dedupe and not workbook_path.exists():
         raise FileNotFoundError(
             f"Vendor workbook not found: {workbook_path}. "
             "Pass --workbook or set LVR_VENDOR_WORKBOOK."
         )
 
-    existing_rows = load_existing_rows(workbook_path, args.sheet)
+    existing_rows = [] if args.skip_workbook_dedupe else load_existing_rows(workbook_path, args.sheet)
     existing_keys = {vendor_key(row) for row in existing_rows}
     alias_path = Path(args.project_aliases) if args.project_aliases else default_alias_path()
     project_name_aliases = load_project_name_aliases(alias_path)
@@ -476,7 +505,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--workbook",
         default=None,
-        help="Vendor Excel workbook. Defaults to LVR_VENDOR_WORKBOOK or <data-dir>/vendor.xlsx.",
+        help="Legacy local dedupe workbook. Not needed with --skip-workbook-dedupe.",
+    )
+    parser.add_argument(
+        "--skip-workbook-dedupe",
+        action="store_true",
+        help="Export all transformed candidates so the city-specific cloud sheet can be the dedupe source.",
     )
     parser.add_argument(
         "--db",
@@ -502,7 +536,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--city-code",
         default="A",
-        help="MOI city code. Supported detail tabs: A=台北市, F=新北市, H=桃園市, O=新竹市, J=新竹縣, B=台中市, D=台南市, E=高雄市.",
+        help="MOI city code for one of the 22 current Taiwan counties or cities.",
     )
     parser.add_argument("--kind", default="b", help="LVR data kind. b = pre-sale.")
     parser.add_argument(

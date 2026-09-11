@@ -3,68 +3,85 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 
+DATA_SHEET = "Data"
+
+
 @dataclass(frozen=True)
 class CityConfig:
     name: str
     city_code: str
-    sheet: str
+    sheet: str = DATA_SHEET
 
-
-TAIPEI = "\u53f0\u5317\u5e02"
-NEW_TAIPEI = "\u65b0\u5317\u5e02"
-TAOYUAN = "\u6843\u5712\u5e02"
-HSINCHU_CITY = "\u65b0\u7af9\u5e02"
-HSINCHU_COUNTY = "\u65b0\u7af9\u7e23"
-TAICHUNG = "\u53f0\u4e2d\u5e02"
-TAINAN = "\u53f0\u5357\u5e02"
-KAOHSIUNG = "\u9ad8\u96c4\u5e02"
 
 CITY_CONFIGS: dict[str, CityConfig] = {
-    TAIPEI: CityConfig(TAIPEI, "A", "Data"),
-    NEW_TAIPEI: CityConfig(NEW_TAIPEI, "F", NEW_TAIPEI),
-    TAOYUAN: CityConfig(TAOYUAN, "H", TAOYUAN),
-    HSINCHU_CITY: CityConfig(HSINCHU_CITY, "O", HSINCHU_CITY),
-    HSINCHU_COUNTY: CityConfig(HSINCHU_COUNTY, "J", HSINCHU_COUNTY),
-    TAICHUNG: CityConfig(TAICHUNG, "B", TAICHUNG),
-    TAINAN: CityConfig(TAINAN, "D", TAINAN),
-    KAOHSIUNG: CityConfig(KAOHSIUNG, "E", KAOHSIUNG),
+    "台北市": CityConfig("台北市", "A"),
+    "台中市": CityConfig("台中市", "B"),
+    "基隆市": CityConfig("基隆市", "C"),
+    "台南市": CityConfig("台南市", "D"),
+    "高雄市": CityConfig("高雄市", "E"),
+    "新北市": CityConfig("新北市", "F"),
+    "宜蘭縣": CityConfig("宜蘭縣", "G"),
+    "桃園市": CityConfig("桃園市", "H"),
+    "嘉義市": CityConfig("嘉義市", "I"),
+    "新竹縣": CityConfig("新竹縣", "J"),
+    "苗栗縣": CityConfig("苗栗縣", "K"),
+    "南投縣": CityConfig("南投縣", "M"),
+    "彰化縣": CityConfig("彰化縣", "N"),
+    "新竹市": CityConfig("新竹市", "O"),
+    "雲林縣": CityConfig("雲林縣", "P"),
+    "嘉義縣": CityConfig("嘉義縣", "Q"),
+    "屏東縣": CityConfig("屏東縣", "T"),
+    "花蓮縣": CityConfig("花蓮縣", "U"),
+    "台東縣": CityConfig("台東縣", "V"),
+    "金門縣": CityConfig("金門縣", "W"),
+    "澎湖縣": CityConfig("澎湖縣", "X"),
+    "連江縣": CityConfig("連江縣", "Z"),
 }
 
-CITY_ALIASES: dict[str, str] = {
-    "\u81fa\u5317\u5e02": TAIPEI,
-    "\u53f0\u5317": TAIPEI,
-    "\u81fa\u5317": TAIPEI,
-    "\u65b0\u5317": NEW_TAIPEI,
-    "\u6843\u5712": TAOYUAN,
-    "\u65b0\u7af9": HSINCHU_CITY,
-    "\u7af9\u5e02": HSINCHU_CITY,
-    "\u7af9\u7e23": HSINCHU_COUNTY,
-    "\u53f0\u4e2d": TAICHUNG,
-    "\u81fa\u4e2d": TAICHUNG,
-    "\u81fa\u4e2d\u5e02": TAICHUNG,
-    "\u53f0\u5357": TAINAN,
-    "\u81fa\u5357": TAINAN,
-    "\u81fa\u5357\u5e02": TAINAN,
-    "\u9ad8\u96c4": KAOHSIUNG,
-}
-
+TAIPEI = "台北市"
 ALL_CITY_NAMES = list(CITY_CONFIGS)
 NON_TAIPEI_CITY_NAMES = [name for name in ALL_CITY_NAMES if name != TAIPEI]
 
-ALL_TOKENS = {"all", "*", "\u5168\u90e8", "\u5168\u90e8\u7e23\u5e02"}
-NON_TAIPEI_TOKENS = {
-    "non-taipei",
-    "other",
-    "\u975e\u53f0\u5317",
-    "\u975e\u81fa\u5317",
-    "\u5176\u4ed6\u7e23\u5e02",
+CITY_ALIASES: dict[str, str] = {
+    "臺北市": "台北市",
+    "台北": "台北市",
+    "臺北": "台北市",
+    "新北": "新北市",
+    "桃園": "桃園市",
+    "新竹": "新竹市",
+    "竹市": "新竹市",
+    "竹縣": "新竹縣",
+    "台中": "台中市",
+    "臺中": "台中市",
+    "臺中市": "台中市",
+    "台南": "台南市",
+    "臺南": "台南市",
+    "臺南市": "台南市",
+    "高雄": "高雄市",
+    "基隆": "基隆市",
+    "宜蘭": "宜蘭縣",
+    "苗栗": "苗栗縣",
+    "南投": "南投縣",
+    "彰化": "彰化縣",
+    "雲林": "雲林縣",
+    "屏東": "屏東縣",
+    "花蓮": "花蓮縣",
+    "台東": "台東縣",
+    "臺東": "台東縣",
+    "臺東縣": "台東縣",
+    "金門": "金門縣",
+    "澎湖": "澎湖縣",
+    "連江": "連江縣",
 }
+
+ALL_TOKENS = {"all", "*", "全部", "全部縣市", "全台"}
+NON_TAIPEI_TOKENS = {"non-taipei", "other", "非台北", "非臺北", "其他縣市"}
 
 
 def split_city_tokens(values: list[str]) -> list[str]:
     tokens: list[str] = []
     for value in values:
-        for part in str(value).replace(",", " ").replace("\u3001", " ").replace("\uff0c", " ").split():
+        for part in str(value).replace(",", " ").replace("、", " ").replace("，", " ").split():
             if part.strip():
                 tokens.append(part.strip())
     return tokens
