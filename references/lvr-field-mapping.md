@@ -74,4 +74,4 @@ Town codes are loaded at runtime from the official `/SERVICE/CITY/<cityCode>/` e
 
 ## Project-Name Aliases
 
-Apply `references/project-name-aliases.json` before building the business key. If a project name still contains `?`, stop before upload unless the user explicitly passes `--allow-unknown-project-names`. This avoids treating a corrupted and corrected project name as different transactions.
+Apply `references/project-name-aliases.json` before building the business key. If a project name still contains `?`, keep uploads blocked and run the automatic web-research procedure in `references/project-alias-resolution.md`. Ask the user only if the evidence remains ambiguous or conflicting. This avoids treating a corrupted and corrected project name as different transactions.

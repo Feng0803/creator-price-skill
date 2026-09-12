@@ -1,6 +1,6 @@
 ---
 name: lvr-land-vendor-sheet
-description: Download and normalize Taiwan MOI real-price-registration pre-sale data for all 22 current counties and cities, deduplicate each city against its own Google Spreadsheet, fill official QueryPrice detail fields, validate formulas, and safely update each independent Data sheet. Use when updating, inspecting, automating, or troubleshooting these city-specific vendor sheets.
+description: Download and normalize Taiwan MOI real-price-registration pre-sale data for all 22 current counties and cities, resolve encoding-corrupted project names with evidence-backed web research, deduplicate each city against its own Google Spreadsheet, fill official QueryPrice detail fields, validate formulas, and safely update each independent Data sheet. Use when updating, inspecting, automating, or troubleshooting these city-specific vendor sheets.
 ---
 
 # LVR Land Vendor Sheet
@@ -14,6 +14,8 @@ Before changing data, read:
 1. `references/vendor-sheet-schema.md`
 2. `references/lvr-field-mapping.md`
 3. `references/runbook.md`
+
+Read `references/project-alias-resolution.md` when a project name contains `?` or another apparent replacement character.
 
 Read `references/google-api-auth.md` only when authentication fails or the user asks to configure credentials.
 
@@ -65,7 +67,7 @@ python "$SkillDir\scripts\run_batch_update.py" --cities 新北市 桃園市 高�
 python "$SkillDir\scripts\run_batch_update.py" --cities all --mode dry-run --data-dir "$DataDir" --targets-file "$TargetsFile"
 ```
 
-Only after the user reviews the dry-run and explicitly approves writing:
+Cloud writes require explicit apply authorization. An initial request that explicitly says `apply`, names the scope, and asks to proceed after validation counts as approval; otherwise wait for approval after the dry-run:
 
 ```powershell
 python "$SkillDir\scripts\run_batch_update.py" --cities all --mode apply --data-dir "$DataDir" --targets-file "$TargetsFile"
@@ -80,11 +82,11 @@ Pass `--credentials C:\path\to\service-account.json` when not using ADC. Keep cr
 3. Download the current MOI ZIP once and store normalized records in SQLite.
 4. For each city, export transformed candidate rows without using a local workbook as the dedupe authority.
 5. Read that city's cloud `Data!A:G` once, build business keys locally, and retain cloud-new rows.
-6. If a transformed project name still contains `?`, stop before any write and request a confirmed alias mapping.
+6. If a transformed project name still contains `?`, automatically run the evidence-backed alias-resolution loop below, update the local alias map, and rerun the affected cities. Ask the user only when reliable sources remain ambiguous or conflicting.
 7. Load current town codes from the official MOI `/SERVICE/CITY/<code>/` endpoint, then query official QueryPrice only for cloud-new rows that need `主建物佔比`.
 8. Run `update_google_sheet.py --pre-deduped` in dry-run mode and emit only compact summaries and a local payload; do not download `A:G` again.
-9. Report each city's target, local candidates, cloud matches, rows to insert, formula status, and detail-ratio coverage. Wait for explicit approval.
-10. In apply mode, pass the same pre-deduped rows, insert only confirmed `C:T` cells at row 2, reset formula anchors, and read back the first and last inserted rows.
+9. Report each city's target, local candidates, cloud matches, rows to insert, formula status, detail-ratio coverage, and any aliases added with their sources.
+10. If apply authorization was explicit in the initial request, proceed after a clean dry-run without asking redundantly. Otherwise wait for explicit approval. In apply mode, insert only confirmed `C:T` cells at row 2, reset formula anchors, and read back the first and last inserted rows.
 
 Do not paste full CSVs, cloud cell dumps, or payload JSON into chat. Read compact summary JSON files so cloud data does not consume model context.
 
@@ -98,6 +100,7 @@ Do not paste full CSVs, cloud cell dumps, or payload JSON into chat. Read compac
 - Apply preflight must finish for all selected targets before the first write. Cross-spreadsheet writes are not atomic, so stop on a runtime failure and rely on cloud dedupe for safe reruns.
 - Do not run two apply jobs for the same city concurrently. The batch runner deliberately avoids a second full `A:G` read, and Google Sheets does not provide an atomic compare-and-append transaction for this workflow.
 - Do not upload unresolved project names containing `?` unless the user explicitly approves `--allow-unknown-project-names`.
+- Do not create an alias from an unsupported guess, a search-result title alone when location conflicts, or a different project with a similar name.
 - Fill `主建物佔比` only from official bulk fields or official QueryPrice `bs`; otherwise leave it blank.
 - QueryPrice cache is reusable only when it covers the newest source transaction date for the same city, district, and month.
 
@@ -118,6 +121,18 @@ Main-building ratio blank: <N>
 ```
 
 The local scripts perform API transfer and dedupe. Only summaries belong in model context.
+
+## Automatic Project-Name Resolution
+
+Treat replacement characters as a recoverable data-quality issue, not an immediate user blocker. Follow `references/project-alias-resolution.md` without waiting for a separate request:
+
+1. Collect compact local context for every unresolved raw name: canonical city, district, address, transaction period, and developer or permit data when available.
+2. Search the web using the name fragments plus location context. Prefer government, developer, official project, or sales-agent sources; corroborate with independent property sources when needed.
+3. Add an alias only when the project identity and exact spelling meet the reference's evidence threshold. Make the smallest supported correction and preserve intentional brand characters such as `楽`, `舘`, or `彡`.
+4. Patch `references/project-name-aliases.json`, validate it, and rerun dry-run for affected cities, then the requested full scope. Repeat until clean.
+5. If evidence remains ambiguous or conflicting, report the candidate spellings and evidence and ask the user. Never bypass the issue with `--allow-unknown-project-names` during automated resolution.
+
+The update request authorizes the read-only web research and local alias-file edits needed to complete that run. It does not authorize Google Sheets writes unless the user explicitly requested apply.
 
 ## Validation
 

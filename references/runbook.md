@@ -44,6 +44,18 @@ The current MOI ZIP is downloaded once. For each selected city the batch then:
 
 Dry-run performs cloud reads but no writes. Do not run two apply jobs for the same city concurrently: another writer could add a matching row after the filter read and before this job writes.
 
+## Automatic Alias Recovery
+
+If any city stops because a project name contains `?` or another replacement character, continue the requested run automatically:
+
+1. Read `references/project-alias-resolution.md`.
+2. Extract compact location context for each raw name from SQLite or the source JSON.
+3. Research the correct spelling on the web and apply only evidence-supported mappings to `references/project-name-aliases.json`.
+4. Validate the JSON and run the relevant tests.
+5. Rerun the affected cities in dry-run mode, then rerun the original requested scope.
+
+Do not require the user to separately ask for web research. Ask only for names that remain ambiguous after the prescribed checks. Include the mappings and supporting source links in the dry-run report.
+
 ## Review
 
 Read `<data-dir>/processed/batch_update_summary.json` and the per-city summary files. Do not load full CSVs or payloads into chat.
@@ -61,15 +73,25 @@ Formula verified
 Main-building ratio filled/blank
 ```
 
-Stop if a project name still contains `?`, a required field is missing, a formula anchor is invalid, or the wrong Spreadsheet is selected.
+Stop if a project name remains unresolved after automatic alias recovery, a required field is missing, a formula anchor is invalid, or the wrong Spreadsheet is selected.
 
 ## Apply
 
-Only after explicit user approval:
+Google Sheets writes always require explicit apply authorization. The authorization can be supplied in the initial request; when the user explicitly requests apply for a named scope after validation, do not require a redundant second confirmation.
+
+After explicit user approval:
 
 ```powershell
 python "$SkillDir\scripts\run_batch_update.py" --cities all --mode apply --data-dir "$DataDir" --targets-file "$TargetsFile" --credentials "$CredentialPath"
 ```
+
+For a single-prompt end-to-end run, the user can say:
+
+```text
+Use $lvr-land-vendor-sheet to fetch the latest pre-sale data for all cities. Automatically research and repair any corrupted project names, complete a dry-run, and if every validation passes, apply all cities. I explicitly authorize this apply.
+```
+
+This is both the requested scope and explicit write approval. Still stop before writing if alias evidence is ambiguous, schema validation fails, or another safety check fails.
 
 Before the first write, apply mode verifies every selected target's access, `Data!A1:G1` headers, and formula anchors. If any target fails, no city is written.
 
@@ -94,5 +116,5 @@ The command rejects a direct `--spreadsheet-id` when more than one city is selec
 | Header mismatch | Confirm the target is that city's independent template and `Data!A1:Y1` is unchanged |
 | Formula mismatch | Restore `Data!A2:B2` and `Data!U2:Y2` before apply |
 | QueryPrice district not found | Inspect the official `/SERVICE/CITY/<code>/` result and the source district name |
-| Unresolved project `?` | Add a confirmed entry to `references/project-name-aliases.json`, then rerun |
+| Unresolved project `?` | Run `references/project-alias-resolution.md`, add an evidence-supported mapping, and rerun; ask the user only if ambiguity remains |
 | Repeated rows | Inspect the A:G business-key normalization and rerun dry-run |
