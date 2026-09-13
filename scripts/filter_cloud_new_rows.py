@@ -7,9 +7,13 @@ from pathlib import Path
 from typing import Any
 
 from update_google_sheet import (
+    DEFAULT_GOOGLE_MAX_RETRIES,
+    DEFAULT_GOOGLE_RETRY_BASE_SECONDS,
+    DEFAULT_GOOGLE_RETRY_MAX_SECONDS,
     VENDOR_HEADERS,
     build_sheets_service,
     cloud_new_rows,
+    configure_google_retry,
     formula_anchor_report,
     read_rows,
 )
@@ -24,6 +28,11 @@ def write_rows(rows: list[dict[str, Any]], output_path: Path) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
+    configure_google_retry(
+        args.google_max_retries,
+        args.google_retry_base_seconds,
+        args.google_retry_max_seconds,
+    )
     input_path = Path(args.input)
     output_path = Path(args.output)
     report_path = Path(args.report)
@@ -77,6 +86,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--target-sheet", default="Data")
     parser.add_argument("--city-name", required=True)
     parser.add_argument("--credentials", default=None)
+    parser.add_argument("--google-max-retries", type=int, default=DEFAULT_GOOGLE_MAX_RETRIES)
+    parser.add_argument("--google-retry-base-seconds", type=float, default=DEFAULT_GOOGLE_RETRY_BASE_SECONDS)
+    parser.add_argument("--google-retry-max-seconds", type=float, default=DEFAULT_GOOGLE_RETRY_MAX_SECONDS)
     return parser
 
 

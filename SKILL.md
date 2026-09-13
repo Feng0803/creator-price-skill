@@ -65,6 +65,7 @@ $TargetsFile = "C:\private\city-targets.json"
 python "$SkillDir\scripts\run_batch_update.py" --cities 新竹市 --mode dry-run --data-dir "$DataDir" --targets-file "$TargetsFile"
 python "$SkillDir\scripts\run_batch_update.py" --cities 新北市 桃園市 高雄市 --mode dry-run --data-dir "$DataDir" --targets-file "$TargetsFile"
 python "$SkillDir\scripts\run_batch_update.py" --cities all --mode dry-run --data-dir "$DataDir" --targets-file "$TargetsFile"
+python "$SkillDir\scripts\run_batch_update.py" --cities all --mode dry-run --full-history --data-dir "$DataDir" --targets-file "$TargetsFile"
 ```
 
 Cloud writes require explicit apply authorization. An initial request that explicitly says `apply`, names the scope, and asks to proceed after validation counts as approval; otherwise wait for approval after the dry-run:
@@ -78,10 +79,10 @@ Pass `--credentials C:\path\to\service-account.json` when not using ADC. Keep cr
 ## Workflow
 
 1. Resolve the selected cities and their unique targets.
-2. For apply mode, verify access, `Data!A1:G1`, and formula anchors for every selected target before writing any city.
+2. For apply mode, verify access, the full header, and formula anchors for every selected target before writing any city; use the combined one-request preflight.
 3. Download the current MOI ZIP once and store normalized records in SQLite.
-4. For each city, export transformed candidate rows without using a local workbook as the dedupe authority.
-5. Read that city's cloud `Data!A:G` once, build business keys locally, and retain cloud-new rows.
+4. For each city, export only SQLite records newer than its last successful apply watermark. With no watermark, with `--trade-month`, or with `--full-history`, export the requested history instead.
+5. Always read that city's cloud `Data!A:G`, build business keys locally, and retain cloud-new rows. The incremental watermark is an optimization, never the final dedupe authority.
 6. If a transformed project name still contains `?`, automatically run the evidence-backed alias-resolution loop below, update the local alias map, and rerun the affected cities. Ask the user only when reliable sources remain ambiguous or conflicting.
 7. Load current town codes from the official MOI `/SERVICE/CITY/<code>/` endpoint, then query official QueryPrice only for cloud-new rows that need `主建物佔比`.
 8. Run `update_google_sheet.py --pre-deduped` in dry-run mode and emit only compact summaries and a local payload; do not download `A:G` again.
@@ -89,6 +90,12 @@ Pass `--credentials C:\path\to\service-account.json` when not using ADC. Keep cr
 10. If apply authorization was explicit in the initial request, proceed after a clean dry-run without asking redundantly. Otherwise wait for explicit approval. In apply mode, insert only confirmed `C:T` cells at row 2, reset formula anchors, and read back the first and last inserted rows.
 
 Do not paste full CSVs, cloud cell dumps, or payload JSON into chat. Read compact summary JSON files so cloud data does not consume model context.
+
+## Incremental State And Quota Control
+
+The batch runner stores per-city watermarks in `<data-dir>/processed/batch_update_state.json`. It advances a city only after that city's apply finishes successfully. Dry-runs, failed applies, and explicit `--trade-month` runs do not advance state. A processor-version or target Spreadsheet change discards the affected saved watermark and causes a safe full scan.
+
+Use the default mode-specific delay between cities (2.5 seconds for dry-run and 8 seconds for apply). Google API calls retry HTTP 429 with bounded exponential backoff; idempotent reads and updates may also retry transient 5xx responses. Non-idempotent cell insertion retries 429 only. Keep `--full-history` for periodic audits or recovery after replacing/restoring the SQLite database.
 
 ## Write Safety
 
@@ -143,3 +150,5 @@ The update request authorizes the read-only web research and local alias-file ed
 - New rows contain `建物坐落`, `建案名稱`, `交易日期`, and `總價(萬元)`.
 - Formula anchors remain at row 2 after insertion.
 - A repeated run reports zero new rows unless the cloud or official release changed.
+- The per-city SQLite watermark advances only after a successful apply, while cloud `A:G` dedupe still runs on every normal update.
+- HTTP 429 retries are bounded, and cities are throttled instead of issuing an unpaced 22-city burst.

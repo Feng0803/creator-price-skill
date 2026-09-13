@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -17,10 +18,21 @@ from target_config import (
     normalize_spreadsheet_id,
     selected_city_targets,
 )
-from update_google_sheet import VENDOR_HEADERS, build_sheets_service, formula_anchor_report, sheet_values
+from update_google_sheet import (
+    DEFAULT_GOOGLE_MAX_RETRIES,
+    DEFAULT_GOOGLE_RETRY_BASE_SECONDS,
+    DEFAULT_GOOGLE_RETRY_MAX_SECONDS,
+    build_sheets_service,
+    configure_google_retry,
+    target_preflight_report,
+)
 
 
 DEFAULT_DATA_DIR = "house_price/data"
+DEFAULT_DRY_RUN_CITY_DELAY_SECONDS = 2.5
+DEFAULT_APPLY_CITY_DELAY_SECONDS = 8.0
+STATE_VERSION = 1
+PROCESSOR_VERSION = 1
 
 
 def script_dir() -> Path:
@@ -108,25 +120,20 @@ def verify_apply_targets(
                 "ok": False,
             }
             try:
-                header_rows = sheet_values(
-                    service,
-                    target.spreadsheet_id,
-                    f"{target.sheet}!A1:G1",
-                )
-                headers = [str(value or "") for value in (header_rows[0] if header_rows else [])]
-                if headers[:7] != VENDOR_HEADERS[:7]:
-                    raise RuntimeError("A1:G1 headers do not match the vendor schema")
-                formula_report = formula_anchor_report(
+                preflight_report = target_preflight_report(
                     service,
                     target.spreadsheet_id,
                     target.sheet,
                     city,
                 )
-                if not formula_report["formula_verified"]:
+                if not preflight_report["header_verified"]:
+                    raise RuntimeError("A1:Y1 headers do not match the vendor schema")
+                if not preflight_report["formula_verified"]:
                     raise RuntimeError(
-                        "formula anchor mismatch: " + ", ".join(formula_report["formula_mismatches"])
+                        "formula anchor mismatch: "
+                        + ", ".join(preflight_report["formula_mismatches"])
                     )
-                result.update(formula_report)
+                result.update(preflight_report)
                 result["ok"] = True
             except Exception as exc:
                 result["error"] = str(exc)
@@ -158,6 +165,70 @@ def write_json(path: Path, payload: dict[str, Any]) -> None:
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def load_update_state(path: Path) -> dict[str, Any]:
+    payload = load_json(path)
+    if not payload:
+        return {"version": STATE_VERSION, "processor_version": PROCESSOR_VERSION, "cities": {}}
+    if payload.get("version") != STATE_VERSION:
+        raise ValueError(f"Unsupported update-state version in {path}: {payload.get('version')}")
+    if payload.get("processor_version") != PROCESSOR_VERSION:
+        return {
+            "version": STATE_VERSION,
+            "processor_version": PROCESSOR_VERSION,
+            "cities": {},
+            "reset_from_processor_version": payload.get("processor_version"),
+        }
+    if not isinstance(payload.get("cities"), dict):
+        raise ValueError(f"Invalid update-state cities object: {path}")
+    return payload
+
+
+def write_update_state(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    write_json(temporary, payload)
+    os.replace(temporary, path)
+
+
+def city_incremental_watermark(
+    state: dict[str, Any],
+    city_name: str,
+    spreadsheet_id: str = "",
+) -> str:
+    city_state = state.get("cities", {}).get(city_name, {})
+    recorded_target = str(city_state.get("spreadsheet_id") or "").strip()
+    if spreadsheet_id and recorded_target != spreadsheet_id:
+        return ""
+    return str(city_state.get("sqlite_first_seen_watermark") or "").strip()
+
+
+def record_successful_apply(
+    state: dict[str, Any],
+    city_summary: dict[str, Any],
+) -> bool:
+    watermark = str(city_summary.get("source_first_seen_watermark") or "").strip()
+    if not watermark:
+        return False
+    city_name = str(city_summary["city"])
+    previous = city_incremental_watermark(
+        state,
+        city_name,
+        str(city_summary.get("spreadsheet_id") or ""),
+    )
+    if previous and watermark < previous:
+        raise ValueError(
+            f"Refusing to move {city_name} SQLite watermark backwards: {previous} -> {watermark}"
+        )
+    state.setdefault("cities", {})[city_name] = {
+        "sqlite_first_seen_watermark": watermark,
+        "source_releases": city_summary.get("source_releases", []),
+        "last_successful_apply_at": city_summary.get("finished_at"),
+        "spreadsheet_id": city_summary.get("spreadsheet_id"),
+    }
+    state["updated_at"] = datetime.now(timezone.utc).isoformat()
+    return True
+
+
 def run_city(
     *,
     args: argparse.Namespace,
@@ -165,6 +236,7 @@ def run_city(
     target: CityTarget,
     data_dir: Path,
     logs_dir: Path,
+    incremental_first_seen_after: str = "",
 ) -> dict[str, Any]:
     cfg = city_config(city_name)
     processed_dir = data_dir / "processed"
@@ -188,6 +260,8 @@ def run_city(
         "target_sheet": target.sheet,
         "mode": args.mode,
         "status": "running",
+        "incremental_first_seen_after": incremental_first_seen_after,
+        "incremental_source_filter": bool(incremental_first_seen_after),
         "started_at": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -211,6 +285,8 @@ def run_city(
         ]
         if args.trade_month:
             export_command.extend(["--trade-month", args.trade_month])
+        if incremental_first_seen_after:
+            export_command.extend(["--first-seen-after", incremental_first_seen_after])
         if args.project_aliases:
             export_command.extend(["--project-aliases", args.project_aliases])
         if args.allow_unknown_project_names:
@@ -238,10 +314,31 @@ def run_city(
         ]
         if args.credentials:
             cloud_filter_command.extend(["--credentials", args.credentials])
+        cloud_filter_command.extend(
+            [
+                "--google-max-retries",
+                str(args.google_max_retries),
+                "--google-retry-base-seconds",
+                str(args.google_retry_base_seconds),
+                "--google-retry-max-seconds",
+                str(args.google_retry_max_seconds),
+            ]
+        )
         run_command(
             cloud_filter_command,
             log_path=logs_dir / f"{city_file_stem}_cloud_filter.log",
         )
+
+        export_info = load_json(export_report)
+        for key in (
+            "source_first_seen_after",
+            "source_first_seen_watermark",
+            "source_releases",
+            "incremental_source_filter",
+            "candidate_lvr_rows",
+        ):
+            if key in export_info:
+                city_summary[key] = export_info[key]
 
         cloud_filter_info = load_json(cloud_filter_report)
         if int(cloud_filter_info.get("rows_to_insert") or 0) == 0:
@@ -313,6 +410,16 @@ def run_city(
         ]
         if args.credentials:
             update_command.extend(["--credentials", args.credentials])
+        update_command.extend(
+            [
+                "--google-max-retries",
+                str(args.google_max_retries),
+                "--google-retry-base-seconds",
+                str(args.google_retry_base_seconds),
+                "--google-retry-max-seconds",
+                str(args.google_retry_max_seconds),
+            ]
+        )
         if args.mode == "apply":
             update_command.append("--apply")
         run_command(
@@ -360,6 +467,9 @@ def compact_city_summary(summary: dict[str, Any]) -> dict[str, Any]:
         "mode": summary.get("mode"),
         "target_sheet": summary.get("target_sheet"),
         "local_new_rows": summary.get("local_new_rows", summary.get("valid_payload_rows")),
+        "incremental_source_filter": summary.get("incremental_source_filter"),
+        "source_first_seen_after": summary.get("source_first_seen_after"),
+        "source_first_seen_watermark": summary.get("source_first_seen_watermark"),
         "already_exists_in_cloud": summary.get("already_exists_in_cloud"),
         "rows_to_insert": summary.get("rows_to_insert"),
         "inserted_rows": summary.get("inserted_rows"),
@@ -379,6 +489,9 @@ def build_batch_summary(args: argparse.Namespace, city_summaries: list[dict[str,
     return {
         "mode": args.mode,
         "targets_file": args.targets_file or None,
+        "state_file": args.state_file or None,
+        "full_history": args.full_history,
+        "city_delay_seconds": args.city_delay_seconds,
         "cities_requested": args.cities,
         "city_count": len(compact),
         "ok_count": len(compact) - len(failed),
@@ -427,6 +540,25 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--refresh-details", action="store_true", help="Force QueryPrice cache refresh.")
     parser.add_argument(
+        "--full-history",
+        action="store_true",
+        help="Ignore saved per-city watermarks and audit all SQLite history; cloud A:G dedupe still runs.",
+    )
+    parser.add_argument(
+        "--state-file",
+        default="",
+        help="Incremental state JSON. Defaults to <data-dir>/processed/batch_update_state.json.",
+    )
+    parser.add_argument(
+        "--city-delay-seconds",
+        type=float,
+        default=None,
+        help="Delay between cities. Defaults: 2.5 seconds for dry-run, 8 seconds for apply.",
+    )
+    parser.add_argument("--google-max-retries", type=int, default=DEFAULT_GOOGLE_MAX_RETRIES)
+    parser.add_argument("--google-retry-base-seconds", type=float, default=DEFAULT_GOOGLE_RETRY_BASE_SECONDS)
+    parser.add_argument("--google-retry-max-seconds", type=float, default=DEFAULT_GOOGLE_RETRY_MAX_SECONDS)
+    parser.add_argument(
         "--overwrite-detail-ratio",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -460,6 +592,25 @@ def main() -> int:
     processed_dir = data_dir / "processed"
     logs_dir = processed_dir / "logs"
     summary_output = Path(args.summary_output).resolve() if args.summary_output else processed_dir / "batch_update_summary.json"
+    state_path = Path(args.state_file).resolve() if args.state_file else processed_dir / "batch_update_state.json"
+    args.state_file = str(state_path)
+    if args.city_delay_seconds is None:
+        args.city_delay_seconds = (
+            DEFAULT_APPLY_CITY_DELAY_SECONDS
+            if args.mode == "apply"
+            else DEFAULT_DRY_RUN_CITY_DELAY_SECONDS
+        )
+    if args.city_delay_seconds < 0:
+        raise SystemExit("--city-delay-seconds must be non-negative.")
+    configure_google_retry(
+        args.google_max_retries,
+        args.google_retry_base_seconds,
+        args.google_retry_max_seconds,
+    )
+    try:
+        update_state = load_update_state(state_path)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        raise SystemExit(f"Invalid incremental update state: {exc}") from exc
 
     city_names = resolve_city_names(args.cities)
     try:
@@ -494,16 +645,29 @@ def main() -> int:
             log_path=logs_dir / "fetch_lvr_land_current.log",
         )
 
-    city_summaries = [
-        run_city(
+    city_summaries: list[dict[str, Any]] = []
+    for index, city_name in enumerate(city_names):
+        incremental_after = ""
+        if not args.full_history and not args.trade_month:
+            incremental_after = city_incremental_watermark(
+                update_state,
+                city_name,
+                targets[city_name].spreadsheet_id,
+            )
+        city_summary = run_city(
             args=args,
             city_name=city_name,
             target=targets[city_name],
             data_dir=data_dir,
             logs_dir=logs_dir,
+            incremental_first_seen_after=incremental_after,
         )
-        for city_name in city_names
-    ]
+        city_summaries.append(city_summary)
+        if args.mode == "apply" and not args.trade_month and city_summary.get("status") == "ok":
+            if record_successful_apply(update_state, city_summary):
+                write_update_state(state_path, update_state)
+        if index + 1 < len(city_names) and args.city_delay_seconds:
+            time.sleep(args.city_delay_seconds)
     batch_summary = build_batch_summary(args, city_summaries, summary_output)
     write_json(summary_output, batch_summary)
     print(json.dumps(batch_summary, ensure_ascii=False, indent=2))

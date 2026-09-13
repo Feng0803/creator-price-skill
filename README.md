@@ -7,6 +7,8 @@
 - 下載一次內政部 current ZIP，再依縣市處理。
 - 從私人 target 設定取得正確的縣市 Spreadsheet ID。
 - 每個縣市只讀一次自己的 `Data!A:G` 做雲端去重，不下載完整 A:Y，也不在寫入前重讀。
+- 先用「最後一次成功 apply」的 SQLite 水位縮小候選範圍，再以雲端 A:G 作最後去重。
+- Google API 遇到 429 會自動指數退避；縣市之間預設 dry-run 等待 2.5 秒、apply 等待 8 秒，避免瞬間耗盡配額。
 - 先排除雲端既有資料，再查官方 QueryPrice，減少網路請求。
 - dry-run 只讀雲端並產生摘要，不寫入。
 - apply 前先檢查所有目標權限、欄名與公式。
@@ -76,6 +78,16 @@ python "$SkillDir\scripts\run_batch_update.py" --cities all --mode dry-run --dat
 - 主建物佔比補值與空白數量
 
 不要把完整 CSV 或 payload 貼到對話中；本地腳本會處理資料，對話只需讀摘要。
+
+## 增量更新與完整稽核
+
+第一次執行尚未有狀態水位，會掃描 SQLite 內的完整歷史資料；成功 apply 後，水位會逐縣市寫入 `house_price/data/processed/batch_update_state.json`。往後一般執行只轉換新進 SQLite 的紀錄，但仍會讀取雲端 `Data!A:G` 去重。
+
+dry-run、失敗的 apply 與指定 `--trade-month` 都不會推進水位。若曾替換或還原 SQLite，或想定期確認歷史資料，使用：
+
+```powershell
+python "$SkillDir\scripts\run_batch_update.py" --cities all --mode dry-run --full-history --data-dir "$DataDir" --targets-file "$TargetsFile"
+```
 
 ## 正式寫入
 

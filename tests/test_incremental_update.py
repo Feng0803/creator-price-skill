@@ -1,0 +1,108 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+
+
+sys.modules.setdefault("openpyxl", types.ModuleType("openpyxl"))
+
+SCRIPT_DIR = Path(__file__).resolve().parents[1] / "scripts"
+sys.path.insert(0, str(SCRIPT_DIR))
+
+from export_vendor_data import load_lvr_records
+from run_batch_update import (
+    PROCESSOR_VERSION,
+    STATE_VERSION,
+    city_incremental_watermark,
+    load_update_state,
+    record_successful_apply,
+)
+
+
+class IncrementalExportTests(unittest.TestCase):
+    def test_filters_in_sqlite_by_first_seen_watermark(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "lvr.sqlite3"
+            connection = sqlite3.connect(db_path)
+            connection.execute(
+                """
+                CREATE TABLE transactions (
+                    row_hash TEXT PRIMARY KEY,
+                    first_seen_at TEXT NOT NULL,
+                    source_release TEXT NOT NULL,
+                    data_type TEXT NOT NULL,
+                    city_code TEXT NOT NULL,
+                    raw_json TEXT NOT NULL
+                )
+                """
+            )
+            for suffix, first_seen in (("old", "2026-01-01T00:00:00+00:00"), ("new", "2026-02-01T00:00:00+00:00")):
+                connection.execute(
+                    "INSERT INTO transactions VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        suffix,
+                        first_seen,
+                        f"release-{suffix}",
+                        "預售屋",
+                        "A",
+                        json.dumps({"建案名稱": suffix}, ensure_ascii=False),
+                    ),
+                )
+            connection.commit()
+            connection.close()
+
+            records = load_lvr_records(
+                db_path,
+                "A",
+                "b",
+                first_seen_after="2026-01-15T00:00:00+00:00",
+            )
+
+        self.assertEqual([record["建案名稱"] for record in records], ["new"])
+        self.assertEqual(records[0]["_source_release"], "release-new")
+
+    def test_state_advances_only_from_success_summary(self) -> None:
+        state = {"version": STATE_VERSION, "processor_version": PROCESSOR_VERSION, "cities": {}}
+        changed = record_successful_apply(
+            state,
+            {
+                "city": "台北市",
+                "spreadsheet_id": "sheet-id",
+                "finished_at": "2026-02-02T00:00:00+00:00",
+                "source_first_seen_watermark": "2026-02-01T00:00:00+00:00",
+                "source_releases": ["release-new"],
+            },
+        )
+        self.assertTrue(changed)
+        self.assertEqual(
+            city_incremental_watermark(state, "台北市", "sheet-id"),
+            "2026-02-01T00:00:00+00:00",
+        )
+        self.assertEqual(city_incremental_watermark(state, "台北市", "replacement-sheet"), "")
+
+    def test_processor_version_change_forces_fresh_state(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "state.json"
+            state_path.write_text(
+                json.dumps(
+                    {
+                        "version": STATE_VERSION,
+                        "processor_version": PROCESSOR_VERSION - 1,
+                        "cities": {"台北市": {"sqlite_first_seen_watermark": "old"}},
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            state = load_update_state(state_path)
+        self.assertEqual(state["cities"], {})
+        self.assertEqual(state["reset_from_processor_version"], PROCESSOR_VERSION - 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

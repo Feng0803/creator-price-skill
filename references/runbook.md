@@ -56,6 +56,18 @@ If any city stops because a project name contains `?` or another replacement cha
 
 Do not require the user to separately ask for web research. Ask only for names that remain ambiguous after the prescribed checks. Include the mappings and supporting source links in the dry-run report.
 
+## Incremental Runs And API Quotas
+
+By default, the batch runner reads `<data-dir>/processed/batch_update_state.json` and exports only SQLite rows discovered after each city's last successful apply. The first run has no watermark and therefore performs one full-history scan. Cloud `Data!A:G` dedupe still runs every time.
+
+State advances city by city only after a successful apply. It does not advance after dry-run, failure, or a `--trade-month` run. Use a full audit after restoring/replacing SQLite or when deliberately rechecking all history:
+
+```powershell
+python "$SkillDir\scripts\run_batch_update.py" --cities all --mode dry-run --full-history --data-dir "$DataDir" --targets-file "$TargetsFile" --credentials "$CredentialPath"
+```
+
+The default mode-specific city delay (2.5 seconds for dry-run and 8 seconds for apply) spreads API calls across the quota window. HTTP 429 uses bounded exponential backoff; reads and idempotent updates also retry transient 5xx responses. Tune only when necessary with `--city-delay-seconds`, `--google-max-retries`, `--google-retry-base-seconds`, and `--google-retry-max-seconds`.
+
 ## Review
 
 Read `<data-dir>/processed/batch_update_summary.json` and the per-city summary files. Do not load full CSVs or payloads into chat.
@@ -93,7 +105,7 @@ Use $lvr-land-vendor-sheet to fetch the latest pre-sale data for all cities. Aut
 
 This is both the requested scope and explicit write approval. Still stop before writing if alias evidence is ambiguous, schema validation fails, or another safety check fails.
 
-Before the first write, apply mode verifies every selected target's access, `Data!A1:G1` headers, and formula anchors. If any target fails, no city is written.
+Before the first write, apply mode verifies every selected target's access, full `Data!A1:Y1` header, and formula anchors with one read request per city. If any target fails, no city is written.
 
 Each city inserts its already-filtered rows into only `Data!C:T` at row 2, resets `Data!A2:B2` and `Data!U2:Y2`, and reads back the inserted boundary rows. Cross-Spreadsheets writes cannot be atomic; if a runtime failure occurs after writing begins, stop and rerun after fixing it. The next run's cloud dedupe skips rows that already succeeded.
 
@@ -118,3 +130,5 @@ The command rejects a direct `--spreadsheet-id` when more than one city is selec
 | QueryPrice district not found | Inspect the official `/SERVICE/CITY/<code>/` result and the source district name |
 | Unresolved project `?` | Run `references/project-alias-resolution.md`, add an evidence-supported mapping, and rerun; ask the user only if ambiguity remains |
 | Repeated rows | Inspect the A:G business-key normalization and rerun dry-run |
+| Google API 429 | Let bounded backoff retry; keep the default city delay or increase it |
+| Restored/replaced SQLite | Run once with `--full-history`; cloud A:G dedupe prevents re-uploading existing rows |

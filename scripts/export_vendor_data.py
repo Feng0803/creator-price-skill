@@ -324,17 +324,41 @@ def load_existing_rows(workbook_path: Path, sheet_name: str) -> list[dict[str, A
     return output
 
 
-def load_lvr_records(db_path: Path, city_code: str, kind_code: str) -> list[dict[str, Any]]:
+def load_lvr_records(
+    db_path: Path,
+    city_code: str,
+    kind_code: str,
+    first_seen_after: str = "",
+) -> list[dict[str, Any]]:
     connection = sqlite3.connect(db_path)
-    rows = connection.execute(
+    connection.execute(
         """
-        SELECT raw_json
+        CREATE INDEX IF NOT EXISTS idx_transactions_city_type_first_seen
+        ON transactions (city_code, data_type, first_seen_at)
+        """
+    )
+    query = """
+        SELECT raw_json, first_seen_at, source_release
         FROM transactions
         WHERE city_code = ? AND data_type = ?
-        """,
-        (city_code, "預售屋" if kind_code == "b" else "買賣"),
-    ).fetchall()
-    return [json.loads(row[0]) for row in rows]
+    """
+    parameters: list[str] = [city_code, "預售屋" if kind_code == "b" else "買賣"]
+    if first_seen_after:
+        query += " AND first_seen_at > ?"
+        parameters.append(first_seen_after)
+    query += " ORDER BY first_seen_at, row_hash"
+    try:
+        rows = connection.execute(query, parameters).fetchall()
+    finally:
+        connection.close()
+
+    records: list[dict[str, Any]] = []
+    for raw_json, first_seen_at, source_release in rows:
+        record = json.loads(raw_json)
+        record["_first_seen_at"] = first_seen_at
+        record["_source_release"] = source_release
+        records.append(record)
+    return records
 
 
 def write_rows(rows: list[dict[str, Any]], output_path: Path) -> None:
@@ -388,6 +412,9 @@ def write_report(
     transformed_rows: list[dict[str, Any]],
     new_rows: list[dict[str, Any]],
     trade_month_filter: str,
+    source_first_seen_after: str,
+    source_first_seen_watermark: str,
+    source_releases: list[str],
     project_alias_path: Path,
     unresolved_project_names: list[dict[str, Any]],
     merged_output_path: Path,
@@ -407,6 +434,10 @@ def write_report(
         "new_rows": len(new_rows),
         "merged_rows": len(existing_rows) + len(new_rows),
         "trade_month_filter": trade_month_filter,
+        "source_first_seen_after": source_first_seen_after,
+        "source_first_seen_watermark": source_first_seen_watermark,
+        "source_releases": source_releases,
+        "incremental_source_filter": bool(source_first_seen_after),
         "project_alias_path": str(project_alias_path),
         "unresolved_project_names": unresolved_project_names,
         "unresolved_project_name_count": len(unresolved_project_names),
@@ -447,7 +478,21 @@ def run(args: argparse.Namespace) -> int:
     alias_path = Path(args.project_aliases) if args.project_aliases else default_alias_path()
     project_name_aliases = load_project_name_aliases(alias_path)
 
-    transformed = [transform_record(record, project_name_aliases) for record in load_lvr_records(db_path, args.city_code, args.kind)]
+    source_first_seen_after = str(args.first_seen_after or "").strip()
+    lvr_records = load_lvr_records(
+        db_path,
+        args.city_code,
+        args.kind,
+        first_seen_after=source_first_seen_after,
+    )
+    source_first_seen_watermark = max(
+        (str(record.get("_first_seen_at") or "") for record in lvr_records),
+        default="",
+    )
+    source_releases = sorted(
+        {str(record.get("_source_release") or "") for record in lvr_records if record.get("_source_release")}
+    )
+    transformed = [transform_record(record, project_name_aliases) for record in lvr_records]
     trade_month_filter = str(args.trade_month or "").strip()
     if trade_month_filter:
         transformed = [row for row in transformed if trade_month(row) == trade_month_filter]
@@ -458,6 +503,9 @@ def run(args: argparse.Namespace) -> int:
             transformed_rows=transformed,
             new_rows=[],
             trade_month_filter=trade_month_filter,
+            source_first_seen_after=source_first_seen_after,
+            source_first_seen_watermark=source_first_seen_watermark,
+            source_releases=source_releases,
             project_alias_path=alias_path,
             unresolved_project_names=unresolved_project_names,
             merged_output_path=output_path,
@@ -479,6 +527,9 @@ def run(args: argparse.Namespace) -> int:
         transformed_rows=transformed,
         new_rows=new_rows,
         trade_month_filter=trade_month_filter,
+        source_first_seen_after=source_first_seen_after,
+        source_first_seen_watermark=source_first_seen_watermark,
+        source_releases=source_releases,
         project_alias_path=alias_path,
         unresolved_project_names=[],
         merged_output_path=output_path,
@@ -543,6 +594,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--trade-month",
         default="",
         help="Optional ROC trade month filter such as 11505. When set, only this trade month is exported.",
+    )
+    parser.add_argument(
+        "--first-seen-after",
+        default="",
+        help="Optional SQLite first_seen_at watermark; export only records discovered after this timestamp.",
     )
     parser.add_argument(
         "--project-aliases",
