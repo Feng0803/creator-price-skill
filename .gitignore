@@ -3,6 +3,7 @@ city-targets.json
 .env
 *.credentials.json
 *service-account*.json
+creatorskill-*.json
 application_default_credentials.json
 house_price/data/
 data/
