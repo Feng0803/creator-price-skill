@@ -1,4 +1,5 @@
 config.local.json
+city-targets.json
 .env
 *.credentials.json
 *service-account*.json

@@ -7,7 +7,6 @@ import os
 import re
 import sqlite3
 import sys
-from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -58,13 +57,27 @@ VENDOR_HEADERS = [
 
 CITY_NAME_BY_CODE = {
     "A": "台北市",
-    "F": "新北市",
-    "H": "桃園市",
-    "O": "新竹市",
-    "J": "新竹縣",
     "B": "台中市",
+    "C": "基隆市",
     "D": "台南市",
     "E": "高雄市",
+    "F": "新北市",
+    "G": "宜蘭縣",
+    "H": "桃園市",
+    "I": "嘉義市",
+    "J": "新竹縣",
+    "K": "苗栗縣",
+    "M": "南投縣",
+    "N": "彰化縣",
+    "O": "新竹市",
+    "P": "雲林縣",
+    "Q": "嘉義縣",
+    "T": "屏東縣",
+    "U": "花蓮縣",
+    "V": "台東縣",
+    "W": "金門縣",
+    "X": "澎湖縣",
+    "Z": "連江縣",
 }
 
 CITY_NAME_VARIANTS = (
@@ -74,6 +87,21 @@ CITY_NAME_VARIANTS = (
     "桃園市",
     "新竹市",
     "新竹縣",
+    "基隆市",
+    "宜蘭縣",
+    "嘉義市",
+    "苗栗縣",
+    "南投縣",
+    "彰化縣",
+    "雲林縣",
+    "嘉義縣",
+    "屏東縣",
+    "花蓮縣",
+    "臺東縣",
+    "台東縣",
+    "金門縣",
+    "澎湖縣",
+    "連江縣",
     "臺中市",
     "台中市",
     "臺南市",
@@ -223,34 +251,9 @@ def main_building_ratio_from_record(record: dict[str, Any], building_area_sqm: f
     return ""
 
 
-def normalized_price_key(value: Any) -> str:
-    text = str(value or "").strip().replace(",", "")
-    if not text:
-        return ""
-    try:
-        return format(Decimal(text).normalize(), "f")
-    except InvalidOperation:
-        return text
-
-
 def vendor_key(row: dict[str, Any]) -> tuple[str, ...]:
     fields = ["縣市", "行政區", "建案名稱", "建物坐落", "棟及號", "交易日期", "總價(萬元)"]
-    return tuple(
-        normalized_price_key(row.get(field))
-        if field == "總價(萬元)"
-        else str(row.get(field, "") or "").strip()
-        for field in fields
-    )
-
-
-def writable_key(row: dict[str, Any]) -> tuple[str, ...]:
-    fields = ["建案名稱", "建物坐落", "棟及號", "交易日期", "總價(萬元)"]
-    return tuple(
-        normalized_price_key(row.get(field))
-        if field == "總價(萬元)"
-        else str(row.get(field, "") or "").strip()
-        for field in fields
-    )
+    return tuple(str(row.get(field, "") or "").strip() for field in fields)
 
 
 def transform_record(record: dict[str, Any], project_name_aliases: dict[str, str]) -> dict[str, Any]:
@@ -321,17 +324,41 @@ def load_existing_rows(workbook_path: Path, sheet_name: str) -> list[dict[str, A
     return output
 
 
-def load_lvr_records(db_path: Path, city_code: str, kind_code: str) -> list[dict[str, Any]]:
+def load_lvr_records(
+    db_path: Path,
+    city_code: str,
+    kind_code: str,
+    first_seen_after: str = "",
+) -> list[dict[str, Any]]:
     connection = sqlite3.connect(db_path)
-    rows = connection.execute(
+    connection.execute(
         """
-        SELECT raw_json
+        CREATE INDEX IF NOT EXISTS idx_transactions_city_type_first_seen
+        ON transactions (city_code, data_type, first_seen_at)
+        """
+    )
+    query = """
+        SELECT raw_json, first_seen_at, source_release
         FROM transactions
         WHERE city_code = ? AND data_type = ?
-        """,
-        (city_code, "預售屋" if kind_code == "b" else "買賣"),
-    ).fetchall()
-    return [json.loads(row[0]) for row in rows]
+    """
+    parameters: list[str] = [city_code, "預售屋" if kind_code == "b" else "買賣"]
+    if first_seen_after:
+        query += " AND first_seen_at > ?"
+        parameters.append(first_seen_after)
+    query += " ORDER BY first_seen_at, row_hash"
+    try:
+        rows = connection.execute(query, parameters).fetchall()
+    finally:
+        connection.close()
+
+    records: list[dict[str, Any]] = []
+    for raw_json, first_seen_at, source_release in rows:
+        record = json.loads(raw_json)
+        record["_first_seen_at"] = first_seen_at
+        record["_source_release"] = source_release
+        records.append(record)
+    return records
 
 
 def write_rows(rows: list[dict[str, Any]], output_path: Path) -> None:
@@ -385,6 +412,9 @@ def write_report(
     transformed_rows: list[dict[str, Any]],
     new_rows: list[dict[str, Any]],
     trade_month_filter: str,
+    source_first_seen_after: str,
+    source_first_seen_watermark: str,
+    source_releases: list[str],
     project_alias_path: Path,
     unresolved_project_names: list[dict[str, Any]],
     merged_output_path: Path,
@@ -404,6 +434,10 @@ def write_report(
         "new_rows": len(new_rows),
         "merged_rows": len(existing_rows) + len(new_rows),
         "trade_month_filter": trade_month_filter,
+        "source_first_seen_after": source_first_seen_after,
+        "source_first_seen_watermark": source_first_seen_watermark,
+        "source_releases": source_releases,
+        "incremental_source_filter": bool(source_first_seen_after),
         "project_alias_path": str(project_alias_path),
         "unresolved_project_names": unresolved_project_names,
         "unresolved_project_name_count": len(unresolved_project_names),
@@ -433,19 +467,32 @@ def run(args: argparse.Namespace) -> int:
         else processed_dir / "vendor_update_report.json"
     )
 
-    if not workbook_path.exists():
+    if not args.skip_workbook_dedupe and not workbook_path.exists():
         raise FileNotFoundError(
             f"Vendor workbook not found: {workbook_path}. "
             "Pass --workbook or set LVR_VENDOR_WORKBOOK."
         )
 
-    existing_rows = load_existing_rows(workbook_path, args.sheet)
+    existing_rows = [] if args.skip_workbook_dedupe else load_existing_rows(workbook_path, args.sheet)
     existing_keys = {vendor_key(row) for row in existing_rows}
-    existing_writable_keys = {writable_key(row) for row in existing_rows}
     alias_path = Path(args.project_aliases) if args.project_aliases else default_alias_path()
     project_name_aliases = load_project_name_aliases(alias_path)
 
-    transformed = [transform_record(record, project_name_aliases) for record in load_lvr_records(db_path, args.city_code, args.kind)]
+    source_first_seen_after = str(args.first_seen_after or "").strip()
+    lvr_records = load_lvr_records(
+        db_path,
+        args.city_code,
+        args.kind,
+        first_seen_after=source_first_seen_after,
+    )
+    source_first_seen_watermark = max(
+        (str(record.get("_first_seen_at") or "") for record in lvr_records),
+        default="",
+    )
+    source_releases = sorted(
+        {str(record.get("_source_release") or "") for record in lvr_records if record.get("_source_release")}
+    )
+    transformed = [transform_record(record, project_name_aliases) for record in lvr_records]
     trade_month_filter = str(args.trade_month or "").strip()
     if trade_month_filter:
         transformed = [row for row in transformed if trade_month(row) == trade_month_filter]
@@ -456,6 +503,9 @@ def run(args: argparse.Namespace) -> int:
             transformed_rows=transformed,
             new_rows=[],
             trade_month_filter=trade_month_filter,
+            source_first_seen_after=source_first_seen_after,
+            source_first_seen_watermark=source_first_seen_watermark,
+            source_releases=source_releases,
             project_alias_path=alias_path,
             unresolved_project_names=unresolved_project_names,
             merged_output_path=output_path,
@@ -467,12 +517,7 @@ def run(args: argparse.Namespace) -> int:
             f"Unresolved project names contain '?': {names}. "
             f"Add mappings to {alias_path}, then rerun."
         )
-    new_rows = [
-        row
-        for row in transformed
-        if vendor_key(row) not in existing_keys
-        and writable_key(row) not in existing_writable_keys
-    ]
+    new_rows = [row for row in transformed if vendor_key(row) not in existing_keys]
     merged_rows = existing_rows + new_rows
 
     write_rows(merged_rows, output_path)
@@ -482,6 +527,9 @@ def run(args: argparse.Namespace) -> int:
         transformed_rows=transformed,
         new_rows=new_rows,
         trade_month_filter=trade_month_filter,
+        source_first_seen_after=source_first_seen_after,
+        source_first_seen_watermark=source_first_seen_watermark,
+        source_releases=source_releases,
         project_alias_path=alias_path,
         unresolved_project_names=[],
         merged_output_path=output_path,
@@ -508,7 +556,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--workbook",
         default=None,
-        help="Vendor Excel workbook. Defaults to LVR_VENDOR_WORKBOOK or <data-dir>/vendor.xlsx.",
+        help="Legacy local dedupe workbook. Not needed with --skip-workbook-dedupe.",
+    )
+    parser.add_argument(
+        "--skip-workbook-dedupe",
+        action="store_true",
+        help="Export all transformed candidates so the city-specific cloud sheet can be the dedupe source.",
     )
     parser.add_argument(
         "--db",
@@ -534,13 +587,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--city-code",
         default="A",
-        help="MOI city code. Supported detail tabs: A=台北市, F=新北市, H=桃園市, O=新竹市, J=新竹縣, B=台中市, D=台南市, E=高雄市.",
+        help="MOI city code for one of the 22 current Taiwan counties or cities.",
     )
     parser.add_argument("--kind", default="b", help="LVR data kind. b = pre-sale.")
     parser.add_argument(
         "--trade-month",
         default="",
         help="Optional ROC trade month filter such as 11505. When set, only this trade month is exported.",
+    )
+    parser.add_argument(
+        "--first-seen-after",
+        default="",
+        help="Optional SQLite first_seen_at watermark; export only records discovered after this timestamp.",
     )
     parser.add_argument(
         "--project-aliases",

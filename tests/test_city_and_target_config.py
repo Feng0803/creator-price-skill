@@ -1,0 +1,84 @@
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+SCRIPT_DIR = Path(__file__).resolve().parents[1] / "scripts"
+sys.path.insert(0, str(SCRIPT_DIR))
+
+from city_config import ALL_CITY_NAMES, city_config, normalize_city_name, resolve_city_names
+from fetch_lvr_land import CITY_CODES as DOWNLOAD_CITY_CODES
+from run_batch_update import resolve_targets
+from target_config import load_city_targets, selected_city_targets
+
+
+class CityConfigTests(unittest.TestCase):
+    def test_all_current_cities_have_unique_codes_and_data_sheet(self) -> None:
+        self.assertEqual(len(ALL_CITY_NAMES), 22)
+        self.assertEqual(len({city_config(name).city_code for name in ALL_CITY_NAMES}), 22)
+        self.assertEqual({city_config(name).sheet for name in ALL_CITY_NAMES}, {"Data"})
+
+    def test_common_tai_variants_are_normalized(self) -> None:
+        self.assertEqual(normalize_city_name("臺北市"), "台北市")
+        self.assertEqual(normalize_city_name("臺中市"), "台中市")
+        self.assertEqual(normalize_city_name("臺東縣"), "台東縣")
+        self.assertEqual(resolve_city_names(["全台"]), ALL_CITY_NAMES)
+
+    def test_downloader_city_codes_cover_every_current_city(self) -> None:
+        for name in ALL_CITY_NAMES:
+            code = city_config(name).city_code.lower()
+            self.assertIn(code, DOWNLOAD_CITY_CODES)
+            self.assertEqual(normalize_city_name(DOWNLOAD_CITY_CODES[code]), name)
+
+
+class TargetConfigTests(unittest.TestCase):
+    def write_config(self, payload: dict) -> Path:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / "targets.json"
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        return path
+
+    def test_loads_ids_and_urls(self) -> None:
+        path = self.write_config(
+            {
+                "targets": {
+                    "台北市": {"spreadsheet_id": "taipei-id", "sheet": "Data"},
+                    "臺中市": "https://docs.google.com/spreadsheets/d/taichung-id/edit",
+                }
+            }
+        )
+        targets = load_city_targets(path)
+        self.assertEqual(targets["台北市"].spreadsheet_id, "taipei-id")
+        self.assertEqual(targets["台中市"].spreadsheet_id, "taichung-id")
+
+    def test_example_config_covers_all_current_cities(self) -> None:
+        path = Path(__file__).resolve().parents[1] / "config.example.json"
+        targets = load_city_targets(path)
+        self.assertEqual(set(targets), set(ALL_CITY_NAMES))
+
+    def test_rejects_shared_spreadsheet(self) -> None:
+        path = self.write_config(
+            {"targets": {"台北市": "same-id", "新北市": "same-id"}}
+        )
+        with self.assertRaisesRegex(ValueError, "separate spreadsheet"):
+            load_city_targets(path)
+
+    def test_rejects_missing_selected_city(self) -> None:
+        path = self.write_config({"targets": {"台北市": "taipei-id"}})
+        with self.assertRaisesRegex(ValueError, "新北市"):
+            selected_city_targets(load_city_targets(path), ["台北市", "新北市"])
+
+    def test_single_spreadsheet_legacy_mode_rejects_multiple_cities(self) -> None:
+        args = argparse.Namespace(targets_file="", spreadsheet_id="one-id")
+        with self.assertRaisesRegex(ValueError, "exactly one city"):
+            resolve_targets(args, ["台北市", "新北市"])
+
+
+if __name__ == "__main__":
+    unittest.main()

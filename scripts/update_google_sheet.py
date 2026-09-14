@@ -4,7 +4,9 @@ import argparse
 import csv
 import json
 import os
+import random
 import sys
+import time
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -18,6 +20,82 @@ DEFAULT_CITY_NAME = "台北市"
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 TOP_INSERT_START_ROW = 2
 FORMULA_ANCHOR_ROW_INDEX = TOP_INSERT_START_ROW - 1
+
+DEFAULT_GOOGLE_MAX_RETRIES = 6
+DEFAULT_GOOGLE_RETRY_BASE_SECONDS = 2.0
+DEFAULT_GOOGLE_RETRY_MAX_SECONDS = 60.0
+
+_google_retry_config = {
+    "max_retries": DEFAULT_GOOGLE_MAX_RETRIES,
+    "base_seconds": DEFAULT_GOOGLE_RETRY_BASE_SECONDS,
+    "max_seconds": DEFAULT_GOOGLE_RETRY_MAX_SECONDS,
+}
+
+
+def configure_google_retry(max_retries: int, base_seconds: float, max_seconds: float) -> None:
+    if max_retries < 0:
+        raise ValueError("Google API max retries must be at least 0.")
+    if base_seconds < 0 or max_seconds < 0:
+        raise ValueError("Google API retry delays must be non-negative.")
+    if max_seconds < base_seconds:
+        raise ValueError("Google API maximum retry delay must be >= base delay.")
+    _google_retry_config.update(
+        max_retries=max_retries,
+        base_seconds=base_seconds,
+        max_seconds=max_seconds,
+    )
+
+
+def _http_status(exc: Exception) -> int | None:
+    response = getattr(exc, "resp", None)
+    status = getattr(response, "status", None)
+    if status is None:
+        status = getattr(exc, "status_code", None)
+    try:
+        return int(status) if status is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _retry_after_seconds(exc: Exception) -> float | None:
+    response = getattr(exc, "resp", None)
+    if response is None:
+        return None
+    try:
+        value = response.get("retry-after")
+    except (AttributeError, TypeError):
+        value = None
+    try:
+        return max(0.0, float(value)) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def execute_google_request(request: Any, *, operation: str, idempotent: bool = True) -> Any:
+    """Execute a Sheets request with bounded exponential backoff."""
+    max_retries = int(_google_retry_config["max_retries"])
+    base_seconds = float(_google_retry_config["base_seconds"])
+    max_seconds = float(_google_retry_config["max_seconds"])
+    for retry_index in range(max_retries + 1):
+        try:
+            return request.execute()
+        except Exception as exc:
+            status = _http_status(exc)
+            retryable = status == 429 or (idempotent and status in {500, 502, 503, 504})
+            if not retryable or retry_index >= max_retries:
+                raise
+            retry_after = _retry_after_seconds(exc)
+            delay = min(max_seconds, base_seconds * (2**retry_index))
+            if retry_after is not None:
+                delay = min(max_seconds, max(delay, retry_after))
+            elif delay:
+                delay = min(max_seconds, delay + random.uniform(0, min(1.0, base_seconds)))
+            print(
+                f"Google Sheets API {operation} returned HTTP {status}; "
+                f"retry {retry_index + 1}/{max_retries} in {delay:.1f}s.",
+                file=sys.stderr,
+            )
+            time.sleep(delay)
 
 def data_array_formulas(city_name: str) -> dict[str, str]:
     return {
@@ -217,12 +295,12 @@ def write_payload(rows: list[dict[str, str]], output_path: Path, target_sheet: s
 
 
 def sheet_values(service: Any, spreadsheet_id: str, range_name: str) -> list[list[Any]]:
-    result = (
+    request = (
         service.spreadsheets()
         .values()
         .get(spreadsheetId=spreadsheet_id, range=range_name, valueRenderOption="FORMATTED_VALUE")
-        .execute()
     )
+    result = execute_google_request(request, operation=f"read {range_name}")
     return result.get("values", [])
 
 
@@ -247,12 +325,14 @@ def cloud_new_rows(
     target_sheet: str,
     rows: list[dict[str, str]],
 ) -> tuple[list[dict[str, str]], int, dict[str, Any]]:
-    sheet_rows = sheet_values(service, spreadsheet_id, f"{target_sheet}!A:Y")
+    # Dedupe only needs the seven business-key columns. Avoid transferring the
+    # full 25-column data set for every city on every run.
+    sheet_rows = sheet_values(service, spreadsheet_id, f"{target_sheet}!A:G")
     if not sheet_rows:
-        raise SystemExit(f"Cloud sheet {target_sheet}!A:Y is empty or unreadable.")
+        raise SystemExit(f"Cloud sheet {target_sheet}!A:G is empty or unreadable.")
 
     headers = [str(value or "") for value in sheet_rows[0]]
-    if headers[: len(VENDOR_HEADERS)] != VENDOR_HEADERS:
+    if headers[:7] != VENDOR_HEADERS[:7]:
         raise SystemExit(f"Cloud {target_sheet} header does not match expected vendor schema.")
 
     existing_rows = [row_dict_from_values(headers, values) for values in sheet_rows[1:]]
@@ -288,11 +368,11 @@ def cloud_new_rows(
 
 
 def get_sheet_id(service: Any, spreadsheet_id: str, title: str) -> int:
-    spreadsheet = (
-        service.spreadsheets()
-        .get(spreadsheetId=spreadsheet_id, fields="sheets(properties(sheetId,title))")
-        .execute()
+    request = service.spreadsheets().get(
+        spreadsheetId=spreadsheet_id,
+        fields="sheets(properties(sheetId,title))",
     )
+    spreadsheet = execute_google_request(request, operation=f"find sheet {title}")
     for sheet in spreadsheet.get("sheets", []):
         properties = sheet.get("properties", {})
         if properties.get("title") == title:
@@ -304,7 +384,7 @@ def insert_writable_cells_at_top(service: Any, spreadsheet_id: str, target_sheet
     if row_count <= 0:
         return
     sheet_id = get_sheet_id(service, spreadsheet_id, target_sheet)
-    service.spreadsheets().batchUpdate(
+    request = service.spreadsheets().batchUpdate(
         spreadsheetId=spreadsheet_id,
         body={
             "requests": [
@@ -322,7 +402,12 @@ def insert_writable_cells_at_top(service: Any, spreadsheet_id: str, target_sheet
                 }
             ]
         },
-    ).execute()
+    )
+    execute_google_request(
+        request,
+        operation=f"insert {row_count} writable rows into {target_sheet}",
+        idempotent=False,
+    )
 
 
 def reset_data_array_formulas(service: Any, spreadsheet_id: str, target_sheet: str, city_name: str) -> None:
@@ -373,24 +458,22 @@ def reset_data_array_formulas(service: Any, spreadsheet_id: str, target_sheet: s
             }
         },
     ]
-    service.spreadsheets().batchUpdate(
+    request = service.spreadsheets().batchUpdate(
         spreadsheetId=spreadsheet_id,
         body={"requests": requests},
-    ).execute()
+    )
+    execute_google_request(request, operation=f"reset formulas in {target_sheet}")
 
 
 def formula_anchor_report(service: Any, spreadsheet_id: str, target_sheet: str, city_name: str) -> dict[str, Any]:
     expected = data_array_formulas(city_name)
-    spreadsheet = (
-        service.spreadsheets()
-        .get(
-            spreadsheetId=spreadsheet_id,
-            ranges=[f"{target_sheet}!A2:B2", f"{target_sheet}!U2:Y2"],
-            includeGridData=True,
-            fields="sheets(data(rowData(values(userEnteredValue))))",
-        )
-        .execute()
+    request = service.spreadsheets().get(
+        spreadsheetId=spreadsheet_id,
+        ranges=[f"{target_sheet}!A2:B2", f"{target_sheet}!U2:Y2"],
+        includeGridData=True,
+        fields="sheets(data(rowData(values(userEnteredValue))))",
     )
+    spreadsheet = execute_google_request(request, operation=f"verify formulas in {target_sheet}")
     cells = ["A2", "B2", "U2", "V2", "W2", "X2", "Y2"]
     actual: dict[str, str] = {}
     index = 0
@@ -410,6 +493,48 @@ def formula_anchor_report(service: Any, spreadsheet_id: str, target_sheet: str, 
     }
 
 
+def target_preflight_report(
+    service: Any,
+    spreadsheet_id: str,
+    target_sheet: str,
+    city_name: str,
+) -> dict[str, Any]:
+    """Validate headers and formula anchors with one Sheets read request."""
+    request = service.spreadsheets().get(
+        spreadsheetId=spreadsheet_id,
+        ranges=[f"{target_sheet}!A1:Y2"],
+        includeGridData=True,
+        fields="sheets(data(rowData(values(formattedValue,userEnteredValue))))",
+    )
+    spreadsheet = execute_google_request(request, operation=f"preflight {target_sheet}")
+    sheets = spreadsheet.get("sheets", [])
+    data = sheets[0].get("data", []) if sheets else []
+    row_data = data[0].get("rowData", []) if data else []
+    header_cells = row_data[0].get("values", []) if row_data else []
+    formula_cells = row_data[1].get("values", []) if len(row_data) > 1 else []
+
+    headers = [str(cell.get("formattedValue", "") or "") for cell in header_cells]
+    header_verified = headers[: len(VENDOR_HEADERS)] == VENDOR_HEADERS
+    expected = data_array_formulas(city_name)
+    formula_columns = {"A2": 0, "B2": 1, "U2": 20, "V2": 21, "W2": 22, "X2": 23, "Y2": 24}
+    actual = {
+        cell: (
+            formula_cells[index].get("userEnteredValue", {}).get("formulaValue", "")
+            if index < len(formula_cells)
+            else ""
+        )
+        for cell, index in formula_columns.items()
+    }
+    mismatched = [cell for cell, formula in expected.items() if actual.get(cell) != formula]
+    return {
+        "header_verified": header_verified,
+        "header_mismatches": [] if header_verified else ["Data!A1:Y1"],
+        "formula_verified": not mismatched,
+        "formula_mismatches": mismatched,
+        "preflight_read_requests": 1,
+    }
+
+
 def readback_report(
     service: Any,
     spreadsheet_id: str,
@@ -423,8 +548,19 @@ def readback_report(
             "last_inserted_row_has_data": False,
         }
     end_row = start_row + row_count - 1
-    first = sheet_values(service, spreadsheet_id, f"{target_sheet}!C{start_row}:T{start_row}")
-    last = sheet_values(service, spreadsheet_id, f"{target_sheet}!C{end_row}:T{end_row}")
+    ranges = [
+        f"{target_sheet}!C{start_row}:T{start_row}",
+        f"{target_sheet}!C{end_row}:T{end_row}",
+    ]
+    request = service.spreadsheets().values().batchGet(
+        spreadsheetId=spreadsheet_id,
+        ranges=ranges,
+        valueRenderOption="FORMATTED_VALUE",
+    )
+    result = execute_google_request(request, operation=f"read back inserted rows in {target_sheet}")
+    value_ranges = result.get("valueRanges", [])
+    first = value_ranges[0].get("values", []) if value_ranges else []
+    last = value_ranges[1].get("values", []) if len(value_ranges) > 1 else first
     return {
         "first_inserted_row_has_data": bool(first and any(str(cell or "").strip() for cell in first[0])),
         "last_inserted_row_has_data": bool(last and any(str(cell or "").strip() for cell in last[0])),
@@ -438,7 +574,7 @@ def append_rows(service: Any, spreadsheet_id: str, target_sheet: str, start_row:
     end_row = start_row + len(rows) - 1
     range_name = f"{target_sheet}!C{start_row}:T{end_row}"
     body = {"values": rows_to_values(rows)}
-    result = (
+    request = (
         service.spreadsheets()
         .values()
         .update(
@@ -447,9 +583,8 @@ def append_rows(service: Any, spreadsheet_id: str, target_sheet: str, start_row:
             valueInputOption="USER_ENTERED",
             body=body,
         )
-        .execute()
     )
-    return result
+    return execute_google_request(request, operation=f"write {range_name}")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -470,7 +605,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--target-sheet",
         default=DEFAULT_DATA_SHEET,
-        help="Target detail tab. Use Data for 台北市, or a city tab such as 新北市, 桃園市, 新竹市, 新竹縣, 台中市, 台南市, 高雄市.",
+        help="Target detail tab. Independent city spreadsheets use Data.",
     )
     parser.add_argument(
         "--city-name",
@@ -498,8 +633,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--apply",
         action="store_true",
-        help="Write valid new rows to Google Sheets after reading the cloud Data sheet for dedupe.",
+        help="Write valid new rows; normally performs cloud dedupe unless --pre-deduped is set.",
     )
+    parser.add_argument(
+        "--pre-deduped",
+        action="store_true",
+        help="Trust that the input was just filtered against this target's A:G; skip a second full dedupe read.",
+    )
+    parser.add_argument("--google-max-retries", type=int, default=DEFAULT_GOOGLE_MAX_RETRIES)
+    parser.add_argument("--google-retry-base-seconds", type=float, default=DEFAULT_GOOGLE_RETRY_BASE_SECONDS)
+    parser.add_argument("--google-retry-max-seconds", type=float, default=DEFAULT_GOOGLE_RETRY_MAX_SECONDS)
     return parser
 
 
@@ -509,6 +652,11 @@ def main() -> int:
 
     parser = build_parser()
     args = parser.parse_args()
+    configure_google_retry(
+        args.google_max_retries,
+        args.google_retry_base_seconds,
+        args.google_retry_max_seconds,
+    )
 
     input_path = Path(args.input)
     data_dir = Path(args.data_dir)
@@ -535,7 +683,22 @@ def main() -> int:
         if not spreadsheet_id:
             raise SystemExit("Missing spreadsheet id. Pass --spreadsheet-id or set LVR_VENDOR_SPREADSHEET_ID.")
         service = build_sheets_service(args.credentials)
-        rows_to_append, bottom_start_row, cloud_stats = cloud_new_rows(service, spreadsheet_id, target_sheet, rows)
+        if args.pre_deduped:
+            rows_to_append = valid_payload_rows(rows)
+            bottom_start_row = args.target_start_row
+            cloud_stats = {
+                "local_new_rows": len(rows_to_append),
+                "already_exists_in_cloud": None,
+                "rows_to_insert": len(rows_to_append),
+                "cloud_dedupe_performed": False,
+                "pre_deduped_input": True,
+            }
+        else:
+            rows_to_append, bottom_start_row, cloud_stats = cloud_new_rows(
+                service, spreadsheet_id, target_sheet, rows
+            )
+            cloud_stats["cloud_dedupe_performed"] = True
+            cloud_stats["pre_deduped_input"] = False
         if args.insert_position == "top":
             start_row = TOP_INSERT_START_ROW
             insert_writable_cells_at_top(service, spreadsheet_id, target_sheet, len(rows_to_append))
@@ -558,21 +721,56 @@ def main() -> int:
         report["api_result"] = result
     else:
         report = build_report(rows, input_path, target_sheet, args.target_start_row)
-        write_payload(rows, payload_output, target_sheet)
-        if spreadsheet_id:
+        report["cloud_dedupe_performed"] = False
+        rows_for_payload = valid_payload_rows(rows)
+        if args.pre_deduped:
+            report["pre_deduped_input"] = True
+            report["local_new_rows"] = len(rows_for_payload)
+            report["already_exists_in_cloud"] = None
+            report["rows_to_insert"] = len(rows_for_payload)
+            report["formula_verified"] = None
+            start_row = args.target_start_row
+            target_end_row = start_row + len(rows_for_payload) - 1 if rows_for_payload else start_row
+            report["target_start_row"] = start_row
+            report["target_range"] = f"{target_sheet}!C{start_row}:T{target_end_row}"
+            if spreadsheet_id:
+                report["spreadsheet_id"] = spreadsheet_id
+        elif spreadsheet_id:
+            service = build_sheets_service(args.credentials)
+            rows_for_payload, bottom_start_row, cloud_stats = cloud_new_rows(
+                service, spreadsheet_id, target_sheet, rows
+            )
+            report.update(cloud_stats)
+            report["cloud_dedupe_performed"] = True
+            report["bottom_start_row"] = bottom_start_row
+            start_row = TOP_INSERT_START_ROW if args.insert_position == "top" else bottom_start_row
+            target_end_row = start_row + len(rows_for_payload) - 1 if rows_for_payload else start_row
+            report["target_start_row"] = start_row
+            report["target_range"] = f"{target_sheet}!C{start_row}:T{target_end_row}"
+            report.update(formula_anchor_report(service, spreadsheet_id, target_sheet, city_name))
             report["spreadsheet_id"] = spreadsheet_id
+            report["pre_deduped_input"] = False
+        else:
+            report["local_new_rows"] = report["valid_payload_rows"]
+            report["already_exists_in_cloud"] = None
+            report["rows_to_insert"] = report["valid_payload_rows"]
+            report["formula_verified"] = None
+            report["pre_deduped_input"] = False
+        write_payload(rows_for_payload, payload_output, target_sheet)
         report["city_name"] = city_name
         report["insert_position"] = args.insert_position
-        report["local_new_rows"] = report["valid_payload_rows"]
-        report["already_exists_in_cloud"] = None
-        report["rows_to_insert"] = report["valid_payload_rows"]
         report["inserted_rows"] = 0
-        report["formula_verified"] = None
         if args.insert_position == "top":
             report["write_policy"] = f"Dry-run only. Apply mode inserts cells in {target_sheet}!C:T at row 2, then writes {target_sheet}!C2:T<n>."
 
     write_json(summary_output, report)
     print(json.dumps(report, ensure_ascii=False, indent=2))
+    if args.apply and not report.get("formula_verified"):
+        return 2
+    if args.apply and report.get("inserted_rows") and not (
+        report.get("first_inserted_row_has_data") and report.get("last_inserted_row_has_data")
+    ):
+        return 2
     return 0
 
 

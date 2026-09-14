@@ -326,13 +326,18 @@ def run(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Delete previously inserted local pre-sale payload rows from vendor Google Sheet city tabs."
+        description="Delete previously inserted pre-sale payload rows from independent city Google Sheets."
     )
     parser.add_argument("--data-dir", default=DEFAULT_DATA_DIR)
     parser.add_argument("--spreadsheet-id", default=os.environ.get("LVR_VENDOR_SPREADSHEET_ID", ""))
     parser.add_argument("--credentials", default=None)
     parser.add_argument("--summary-output", default=None)
-    parser.add_argument("--target-sheets", nargs="*", default=[], help="Only process these target sheet names.")
+    parser.add_argument(
+        "--target-sheets",
+        nargs="*",
+        default=[],
+        help="Legacy tab filter; independent city spreadsheets normally all use Data.",
+    )
     parser.add_argument("--city-code", default=TAIPEI_CITY_CODE)
     parser.add_argument("--max-scan-rows", type=int, default=2000)
     parser.add_argument(

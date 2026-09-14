@@ -1,4 +1,4 @@
 interface:
   display_name: "LVR Land Vendor Sheet"
-  short_description: "Update and sync vendor LVR city data."
-  default_prompt: "Use $lvr-land-vendor-sheet to update supported-city LVR data and synchronize the verified cloud workbook locally."
+  short_description: "Update each Taiwan county or city in its own Google Sheet."
+  default_prompt: "Use $lvr-land-vendor-sheet to dry-run the latest pre-sale LVR updates for selected Taiwan counties or cities against their independent Google Sheets."

@@ -161,6 +161,12 @@ def connect_db(db_path: Path) -> sqlite3.Connection:
         )
         """
     )
+    connection.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_transactions_city_type_first_seen
+        ON transactions (city_code, data_type, first_seen_at)
+        """
+    )
     connection.commit()
     return connection
 

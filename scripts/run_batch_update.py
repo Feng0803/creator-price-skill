@@ -6,15 +6,33 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from city_config import city_config, resolve_city_names
+from target_config import (
+    CityTarget,
+    load_city_targets,
+    normalize_spreadsheet_id,
+    selected_city_targets,
+)
+from update_google_sheet import (
+    DEFAULT_GOOGLE_MAX_RETRIES,
+    DEFAULT_GOOGLE_RETRY_BASE_SECONDS,
+    DEFAULT_GOOGLE_RETRY_MAX_SECONDS,
+    build_sheets_service,
+    configure_google_retry,
+    target_preflight_report,
+)
 
 
 DEFAULT_DATA_DIR = "house_price/data"
-DEFAULT_VENDOR_WORKBOOK = "vendor.xlsx"
+DEFAULT_DRY_RUN_CITY_DELAY_SECONDS = 2.5
+DEFAULT_APPLY_CITY_DELAY_SECONDS = 8.0
+STATE_VERSION = 1
+PROCESSOR_VERSION = 1
 
 
 def script_dir() -> Path:
@@ -65,36 +83,75 @@ def run_command(
         encoding="utf-8",
     )
     if result.returncode not in allowed:
-        tail = "\n".join((result.stderr or result.stdout).splitlines()[-20:])
+        combined = result.stderr or result.stdout
+        if "ACCESS_TOKEN_SCOPE_INSUFFICIENT" in combined:
+            tail = (
+                "Google ADC lacks the Google Sheets scope. Pass --credentials with a service-account JSON, "
+                "or run setup_google_adc.py --login --client-id-file <desktop-oauth-client.json> "
+                "--spreadsheet-id <ID>."
+            )
+        elif "The caller does not have permission" in combined:
+            tail = (
+                "The authenticated account cannot read this Spreadsheet. Share every selected city Sheet "
+                "with the service-account client_email as Editor, or use credentials for an account that has access."
+            )
+        else:
+            tail = "\n".join(combined.splitlines()[-20:])
         raise RuntimeError(f"Command failed with code {result.returncode}. Log: {log_path}\n{tail}")
     return result
 
 
-def verify_apply_credentials(args: argparse.Namespace, logs_dir: Path) -> None:
-    if args.mode != "apply" or args.credentials:
+def verify_apply_targets(
+    args: argparse.Namespace,
+    targets: dict[str, CityTarget],
+    logs_dir: Path,
+) -> None:
+    if args.mode != "apply":
         return
-    result = run_command(
-        [
-            sys.executable,
-            str(script_dir() / "setup_google_adc.py"),
-            "--spreadsheet-id",
-            args.spreadsheet_id,
-        ],
-        log_path=logs_dir / "setup_google_adc_preflight.log",
-        allowed_return_codes={0, 1, 2},
-    )
+
+    results: list[dict[str, Any]] = []
     try:
-        payload = json.loads(result.stdout)
-    except json.JSONDecodeError:
-        payload = {"ok": False, "raw_stdout": result.stdout}
-    if payload.get("ok"):
-        return
-    raise RuntimeError(
-        "Local ADC is not ready for apply mode. Run: "
-        f"{sys.executable} {script_dir() / 'setup_google_adc.py'} --login --spreadsheet-id {args.spreadsheet_id}. "
-        "For headless terminals, add --no-launch-browser. "
-        "Alternatively pass --credentials C:\\path\\to\\service-account.json."
-    )
+        service = build_sheets_service(args.credentials)
+        for city, target in targets.items():
+            result: dict[str, Any] = {
+                "city": city,
+                "spreadsheet_id": target.spreadsheet_id,
+                "target_sheet": target.sheet,
+                "ok": False,
+            }
+            try:
+                preflight_report = target_preflight_report(
+                    service,
+                    target.spreadsheet_id,
+                    target.sheet,
+                    city,
+                )
+                if not preflight_report["header_verified"]:
+                    raise RuntimeError("A1:Y1 headers do not match the vendor schema")
+                if not preflight_report["formula_verified"]:
+                    raise RuntimeError(
+                        "formula anchor mismatch: "
+                        + ", ".join(preflight_report["formula_mismatches"])
+                    )
+                result.update(preflight_report)
+                result["ok"] = True
+            except Exception as exc:
+                result["error"] = str(exc)
+            results.append(result)
+    except (Exception, SystemExit) as exc:
+        results.append({"ok": False, "error": str(exc)})
+
+    preflight_path = logs_dir / "city_target_preflight.json"
+    write_json(preflight_path, {"mode": args.mode, "targets": results})
+    failures = [result for result in results if not result.get("ok")]
+    if failures:
+        first_target = next(iter(targets.values()))
+        failed_cities = ", ".join(str(item.get("city") or "authentication") for item in failures)
+        raise RuntimeError(
+            f"Apply preflight failed for: {failed_cities}. No city was written. "
+            f"Check credentials with {sys.executable} {script_dir() / 'setup_google_adc.py'} "
+            f"--spreadsheet-id {first_target.spreadsheet_id}, or share every target sheet with the service account."
+        )
 
 
 def load_json(path: Path) -> dict[str, Any]:
@@ -108,27 +165,89 @@ def write_json(path: Path, payload: dict[str, Any]) -> None:
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def resolve_workbook(args: argparse.Namespace, data_dir: Path) -> Path:
-    value = args.workbook or os.environ.get("LVR_VENDOR_WORKBOOK")
-    return Path(value).resolve() if value else data_dir / DEFAULT_VENDOR_WORKBOOK
+def load_update_state(path: Path) -> dict[str, Any]:
+    payload = load_json(path)
+    if not payload:
+        return {"version": STATE_VERSION, "processor_version": PROCESSOR_VERSION, "cities": {}}
+    if payload.get("version") != STATE_VERSION:
+        raise ValueError(f"Unsupported update-state version in {path}: {payload.get('version')}")
+    if payload.get("processor_version") != PROCESSOR_VERSION:
+        return {
+            "version": STATE_VERSION,
+            "processor_version": PROCESSOR_VERSION,
+            "cities": {},
+            "reset_from_processor_version": payload.get("processor_version"),
+        }
+    if not isinstance(payload.get("cities"), dict):
+        raise ValueError(f"Invalid update-state cities object: {path}")
+    return payload
+
+
+def write_update_state(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    write_json(temporary, payload)
+    os.replace(temporary, path)
+
+
+def city_incremental_watermark(
+    state: dict[str, Any],
+    city_name: str,
+    spreadsheet_id: str = "",
+) -> str:
+    city_state = state.get("cities", {}).get(city_name, {})
+    recorded_target = str(city_state.get("spreadsheet_id") or "").strip()
+    if spreadsheet_id and recorded_target != spreadsheet_id:
+        return ""
+    return str(city_state.get("sqlite_first_seen_watermark") or "").strip()
+
+
+def record_successful_apply(
+    state: dict[str, Any],
+    city_summary: dict[str, Any],
+) -> bool:
+    watermark = str(city_summary.get("source_first_seen_watermark") or "").strip()
+    if not watermark:
+        return False
+    city_name = str(city_summary["city"])
+    previous = city_incremental_watermark(
+        state,
+        city_name,
+        str(city_summary.get("spreadsheet_id") or ""),
+    )
+    if previous and watermark < previous:
+        raise ValueError(
+            f"Refusing to move {city_name} SQLite watermark backwards: {previous} -> {watermark}"
+        )
+    state.setdefault("cities", {})[city_name] = {
+        "sqlite_first_seen_watermark": watermark,
+        "source_releases": city_summary.get("source_releases", []),
+        "last_successful_apply_at": city_summary.get("finished_at"),
+        "spreadsheet_id": city_summary.get("spreadsheet_id"),
+    }
+    state["updated_at"] = datetime.now(timezone.utc).isoformat()
+    return True
 
 
 def run_city(
     *,
     args: argparse.Namespace,
     city_name: str,
+    target: CityTarget,
     data_dir: Path,
-    workbook: Path,
     logs_dir: Path,
+    incremental_first_seen_after: str = "",
 ) -> dict[str, Any]:
     cfg = city_config(city_name)
     processed_dir = data_dir / "processed"
     code = cfg.city_code.lower()
     city_file_stem = f"{code}_{safe_name(cfg.name)}"
 
-    merged_csv = processed_dir / f"vendor_data_{city_file_stem}_merged.csv"
+    candidate_merged_csv = processed_dir / f"vendor_data_{city_file_stem}_candidate_merged.csv"
+    candidate_csv = processed_dir / f"vendor_data_{city_file_stem}_candidate_rows.csv"
     new_rows_csv = processed_dir / f"vendor_data_{city_file_stem}_new_rows.csv"
     export_report = processed_dir / f"vendor_update_{city_file_stem}_report.json"
+    cloud_filter_report = processed_dir / f"{city_file_stem}_cloud_filter_summary.json"
     detail_csv = processed_dir / f"vendor_data_{city_file_stem}_new_rows_with_detail_ratio.csv"
     detail_report = processed_dir / "detail_cache" / f"detail_ratio_{city_file_stem}_report.json"
     payload_json = processed_dir / f"google_sheet_payload_{city_file_stem}.json"
@@ -137,9 +256,12 @@ def run_city(
     city_summary: dict[str, Any] = {
         "city": cfg.name,
         "city_code": cfg.city_code,
-        "target_sheet": cfg.sheet,
+        "spreadsheet_id": target.spreadsheet_id,
+        "target_sheet": target.sheet,
         "mode": args.mode,
         "status": "running",
+        "incremental_first_seen_after": incremental_first_seen_after,
+        "incremental_source_filter": bool(incremental_first_seen_after),
         "started_at": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -149,21 +271,22 @@ def run_city(
             str(script_dir() / "export_vendor_data.py"),
             "--data-dir",
             str(data_dir),
-            "--workbook",
-            str(workbook),
             "--sheet",
-            cfg.sheet,
+            target.sheet,
             "--city-code",
             cfg.city_code,
             "--output",
-            str(merged_csv),
+            str(candidate_merged_csv),
             "--new-output",
-            str(new_rows_csv),
+            str(candidate_csv),
             "--report-output",
             str(export_report),
+            "--skip-workbook-dedupe",
         ]
         if args.trade_month:
             export_command.extend(["--trade-month", args.trade_month])
+        if incremental_first_seen_after:
+            export_command.extend(["--first-seen-after", incremental_first_seen_after])
         if args.project_aliases:
             export_command.extend(["--project-aliases", args.project_aliases])
         if args.allow_unknown_project_names:
@@ -173,8 +296,52 @@ def run_city(
             log_path=logs_dir / f"{city_file_stem}_export.log",
         )
 
+        cloud_filter_command = [
+            sys.executable,
+            str(script_dir() / "filter_cloud_new_rows.py"),
+            "--input",
+            str(candidate_csv),
+            "--output",
+            str(new_rows_csv),
+            "--report",
+            str(cloud_filter_report),
+            "--spreadsheet-id",
+            target.spreadsheet_id,
+            "--target-sheet",
+            target.sheet,
+            "--city-name",
+            cfg.name,
+        ]
+        if args.credentials:
+            cloud_filter_command.extend(["--credentials", args.credentials])
+        cloud_filter_command.extend(
+            [
+                "--google-max-retries",
+                str(args.google_max_retries),
+                "--google-retry-base-seconds",
+                str(args.google_retry_base_seconds),
+                "--google-retry-max-seconds",
+                str(args.google_retry_max_seconds),
+            ]
+        )
+        run_command(
+            cloud_filter_command,
+            log_path=logs_dir / f"{city_file_stem}_cloud_filter.log",
+        )
+
         export_info = load_json(export_report)
-        if int(export_info.get("new_rows") or 0) == 0:
+        for key in (
+            "source_first_seen_after",
+            "source_first_seen_watermark",
+            "source_releases",
+            "incremental_source_filter",
+            "candidate_lvr_rows",
+        ):
+            if key in export_info:
+                city_summary[key] = export_info[key]
+
+        cloud_filter_info = load_json(cloud_filter_report)
+        if int(cloud_filter_info.get("rows_to_insert") or 0) == 0:
             detail_csv.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(new_rows_csv, detail_csv)
             write_json(
@@ -222,9 +389,9 @@ def run_city(
             "--input",
             str(detail_csv),
             "--spreadsheet-id",
-            args.spreadsheet_id,
+            target.spreadsheet_id,
             "--target-sheet",
-            cfg.sheet,
+            target.sheet,
             "--city-name",
             cfg.name,
             "--payload-output",
@@ -233,9 +400,26 @@ def run_city(
             str(update_summary),
             "--insert-position",
             args.insert_position,
+            "--target-start-row",
+            str(
+                2
+                if args.insert_position == "top"
+                else int(cloud_filter_info.get("bottom_start_row") or 2)
+            ),
+            "--pre-deduped",
         ]
         if args.credentials:
             update_command.extend(["--credentials", args.credentials])
+        update_command.extend(
+            [
+                "--google-max-retries",
+                str(args.google_max_retries),
+                "--google-retry-base-seconds",
+                str(args.google_retry_base_seconds),
+                "--google-retry-max-seconds",
+                str(args.google_retry_max_seconds),
+            ]
+        )
         if args.mode == "apply":
             update_command.append("--apply")
         run_command(
@@ -243,8 +427,26 @@ def run_city(
             log_path=logs_dir / f"{city_file_stem}_update_sheet.log",
         )
 
-        city_summary.update(load_json(update_summary))
+        update_info = load_json(update_summary)
+        city_summary.update(update_info)
+        for key in (
+            "local_new_rows",
+            "already_exists_in_cloud",
+            "duplicate_input_rows",
+            "rows_to_insert",
+            "cloud_last_data_row",
+            "cloud_dedupe_performed",
+            "cloud_dedupe_range",
+            "cloud_dedupe_full_read_requests",
+            "cloud_dedupe_columns_read",
+        ):
+            if key in cloud_filter_info:
+                city_summary[key] = cloud_filter_info[key]
+        if update_info.get("formula_verified") is None:
+            city_summary["formula_verified"] = cloud_filter_info.get("formula_verified")
+            city_summary["formula_mismatches"] = cloud_filter_info.get("formula_mismatches", [])
         city_summary["export_report"] = str(export_report)
+        city_summary["cloud_filter_report"] = str(cloud_filter_report)
         city_summary["detail_report"] = str(detail_report)
         city_summary["update_summary"] = str(update_summary)
         city_summary["status"] = "ok"
@@ -260,10 +462,14 @@ def run_city(
 def compact_city_summary(summary: dict[str, Any]) -> dict[str, Any]:
     return {
         "city": summary.get("city") or summary.get("city_name"),
+        "spreadsheet_id": summary.get("spreadsheet_id"),
         "status": summary.get("status"),
         "mode": summary.get("mode"),
         "target_sheet": summary.get("target_sheet"),
         "local_new_rows": summary.get("local_new_rows", summary.get("valid_payload_rows")),
+        "incremental_source_filter": summary.get("incremental_source_filter"),
+        "source_first_seen_after": summary.get("source_first_seen_after"),
+        "source_first_seen_watermark": summary.get("source_first_seen_watermark"),
         "already_exists_in_cloud": summary.get("already_exists_in_cloud"),
         "rows_to_insert": summary.get("rows_to_insert"),
         "inserted_rows": summary.get("inserted_rows"),
@@ -282,7 +488,10 @@ def build_batch_summary(args: argparse.Namespace, city_summaries: list[dict[str,
     failed = [item for item in compact if item.get("status") != "ok"]
     return {
         "mode": args.mode,
-        "spreadsheet_id": args.spreadsheet_id,
+        "targets_file": args.targets_file or None,
+        "state_file": args.state_file or None,
+        "full_history": args.full_history,
+        "city_delay_seconds": args.city_delay_seconds,
         "cities_requested": args.cities,
         "city_count": len(compact),
         "ok_count": len(compact) - len(failed),
@@ -300,8 +509,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--cities", nargs="+", required=True, help="City names, aliases, all, or non-taipei.")
     parser.add_argument("--mode", choices=["dry-run", "apply"], default="dry-run")
     parser.add_argument("--data-dir", default=DEFAULT_DATA_DIR)
-    parser.add_argument("--spreadsheet-id", default=os.environ.get("LVR_VENDOR_SPREADSHEET_ID", ""))
-    parser.add_argument("--workbook", default=None)
+    parser.add_argument(
+        "--targets-file",
+        default=os.environ.get("LVR_CITY_TARGETS_FILE", ""),
+        help="JSON mapping from canonical city names to independent spreadsheet IDs.",
+    )
+    parser.add_argument(
+        "--spreadsheet-id",
+        default=os.environ.get("LVR_VENDOR_SPREADSHEET_ID", ""),
+        help="Legacy single-city target. Multi-city runs require --targets-file.",
+    )
+    parser.add_argument("--workbook", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--credentials", default=None)
     parser.add_argument("--insert-position", choices=["top", "bottom"], default="top")
     parser.add_argument("--skip-fetch", action="store_true", help="Reuse existing local LVR SQLite data.")
@@ -322,24 +540,47 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--refresh-details", action="store_true", help="Force QueryPrice cache refresh.")
     parser.add_argument(
+        "--full-history",
+        action="store_true",
+        help="Ignore saved per-city watermarks and audit all SQLite history; cloud A:G dedupe still runs.",
+    )
+    parser.add_argument(
+        "--state-file",
+        default="",
+        help="Incremental state JSON. Defaults to <data-dir>/processed/batch_update_state.json.",
+    )
+    parser.add_argument(
+        "--city-delay-seconds",
+        type=float,
+        default=None,
+        help="Delay between cities. Defaults: 2.5 seconds for dry-run, 8 seconds for apply.",
+    )
+    parser.add_argument("--google-max-retries", type=int, default=DEFAULT_GOOGLE_MAX_RETRIES)
+    parser.add_argument("--google-retry-base-seconds", type=float, default=DEFAULT_GOOGLE_RETRY_BASE_SECONDS)
+    parser.add_argument("--google-retry-max-seconds", type=float, default=DEFAULT_GOOGLE_RETRY_MAX_SECONDS)
+    parser.add_argument(
         "--overwrite-detail-ratio",
         action=argparse.BooleanOptionalAction,
         default=True,
         help="Replace existing ratio values with QueryPrice official values when available.",
     )
     parser.add_argument("--summary-output", default=None)
-    parser.add_argument(
-        "--sync-local-after-apply",
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help="After a fully successful apply, export and validate the cloud workbook into --workbook. Default: enabled.",
-    )
-    parser.add_argument(
-        "--workbook-backup-dir",
-        default=None,
-        help="Backup folder used before replacing the local workbook after apply.",
-    )
     return parser
+
+
+def resolve_targets(args: argparse.Namespace, city_names: list[str]) -> dict[str, CityTarget]:
+    targets_file = str(args.targets_file or "").strip()
+    if targets_file:
+        targets = load_city_targets(targets_file)
+        return selected_city_targets(targets, city_names)
+
+    spreadsheet_id = normalize_spreadsheet_id(args.spreadsheet_id)
+    if not spreadsheet_id:
+        raise ValueError("Missing --targets-file or LVR_CITY_TARGETS_FILE.")
+    if len(city_names) != 1:
+        raise ValueError("A single --spreadsheet-id is only allowed with exactly one city.")
+    city = city_names[0]
+    return {city: CityTarget(city=city, spreadsheet_id=spreadsheet_id)}
 
 
 def main() -> int:
@@ -351,24 +592,40 @@ def main() -> int:
     processed_dir = data_dir / "processed"
     logs_dir = processed_dir / "logs"
     summary_output = Path(args.summary_output).resolve() if args.summary_output else processed_dir / "batch_update_summary.json"
-
-    if not str(args.spreadsheet_id or "").strip():
-        raise SystemExit("Missing --spreadsheet-id or LVR_VENDOR_SPREADSHEET_ID.")
-    args.spreadsheet_id = str(args.spreadsheet_id).strip()
+    state_path = Path(args.state_file).resolve() if args.state_file else processed_dir / "batch_update_state.json"
+    args.state_file = str(state_path)
+    if args.city_delay_seconds is None:
+        args.city_delay_seconds = (
+            DEFAULT_APPLY_CITY_DELAY_SECONDS
+            if args.mode == "apply"
+            else DEFAULT_DRY_RUN_CITY_DELAY_SECONDS
+        )
+    if args.city_delay_seconds < 0:
+        raise SystemExit("--city-delay-seconds must be non-negative.")
+    configure_google_retry(
+        args.google_max_retries,
+        args.google_retry_base_seconds,
+        args.google_retry_max_seconds,
+    )
+    try:
+        update_state = load_update_state(state_path)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        raise SystemExit(f"Invalid incremental update state: {exc}") from exc
 
     city_names = resolve_city_names(args.cities)
-    workbook = resolve_workbook(args, data_dir)
-    if not workbook.exists():
-        raise SystemExit(f"Vendor workbook not found: {workbook}")
+    try:
+        targets = resolve_targets(args, city_names)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        raise SystemExit(f"Invalid city target configuration: {exc}") from exc
 
     try:
-        verify_apply_credentials(args, logs_dir)
+        verify_apply_targets(args, targets, logs_dir)
     except RuntimeError as exc:
         write_json(
             summary_output,
             {
                 "mode": args.mode,
-                "spreadsheet_id": args.spreadsheet_id,
+                "targets_file": args.targets_file or None,
                 "status": "failed",
                 "failed_at": datetime.now(timezone.utc).isoformat(),
                 "error": str(exc),
@@ -388,59 +645,33 @@ def main() -> int:
             log_path=logs_dir / "fetch_lvr_land_current.log",
         )
 
-    city_summaries = [
-        run_city(args=args, city_name=city_name, data_dir=data_dir, workbook=workbook, logs_dir=logs_dir)
-        for city_name in city_names
-    ]
+    city_summaries: list[dict[str, Any]] = []
+    for index, city_name in enumerate(city_names):
+        incremental_after = ""
+        if not args.full_history and not args.trade_month:
+            incremental_after = city_incremental_watermark(
+                update_state,
+                city_name,
+                targets[city_name].spreadsheet_id,
+            )
+        city_summary = run_city(
+            args=args,
+            city_name=city_name,
+            target=targets[city_name],
+            data_dir=data_dir,
+            logs_dir=logs_dir,
+            incremental_first_seen_after=incremental_after,
+        )
+        city_summaries.append(city_summary)
+        if args.mode == "apply" and not args.trade_month and city_summary.get("status") == "ok":
+            if record_successful_apply(update_state, city_summary):
+                write_update_state(state_path, update_state)
+        if index + 1 < len(city_names) and args.city_delay_seconds:
+            time.sleep(args.city_delay_seconds)
     batch_summary = build_batch_summary(args, city_summaries, summary_output)
-    local_sync: dict[str, Any] = {
-        "status": "not_requested",
-        "workbook": str(workbook),
-    }
-    if args.mode == "apply" and args.sync_local_after_apply:
-        if batch_summary["failed_count"]:
-            local_sync["status"] = "skipped_city_failures"
-        else:
-            sync_summary = processed_dir / "vendor_workbook_sync_summary.json"
-            sync_command = [
-                sys.executable,
-                str(script_dir() / "sync_vendor_workbook.py"),
-                "--spreadsheet-id",
-                args.spreadsheet_id,
-                "--workbook",
-                str(workbook),
-                "--summary-output",
-                str(sync_summary),
-            ]
-            if args.credentials:
-                sync_command.extend(["--credentials", args.credentials])
-            if args.workbook_backup_dir:
-                sync_command.extend(["--backup-dir", args.workbook_backup_dir])
-            try:
-                run_command(
-                    sync_command,
-                    log_path=logs_dir / "sync_vendor_workbook.log",
-                )
-                local_sync = load_json(sync_summary)
-            except Exception as exc:
-                failed_sync = load_json(sync_summary)
-                local_sync = {
-                    "status": "failed",
-                    "workbook": str(workbook),
-                    "error": str(exc),
-                }
-                if failed_sync.get("status") == "failed":
-                    local_sync.update(failed_sync)
-
-    batch_summary["local_workbook_sync"] = local_sync
-    batch_summary["status"] = (
-        "ok"
-        if batch_summary["failed_count"] == 0 and local_sync.get("status") != "failed"
-        else "failed"
-    )
     write_json(summary_output, batch_summary)
     print(json.dumps(batch_summary, ensure_ascii=False, indent=2))
-    return 1 if batch_summary["status"] == "failed" else 0
+    return 1 if batch_summary["failed_count"] else 0
 
 
 if __name__ == "__main__":
