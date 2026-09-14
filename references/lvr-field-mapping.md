@@ -60,7 +60,7 @@ Use this business key:
 縣市 + 行政區 + 建案名稱 + 建物坐落 + 棟及號 + 交易日期 + 總價(萬元)
 ```
 
-All key fields are in `Data!A:G`. Read only that range from the target city's Spreadsheet, filter candidate rows locally, and send only the cloud-new rows to QueryPrice and the write step. The SQLite row hash remains useful for source-history tracking, but it is not the final cloud dedupe authority.
+All key fields are in `Data!A:G`. Read only that range from the target city's Spreadsheet, filter candidate rows locally, and send only the cloud-new rows to QueryPrice and the write step. Normalize harmless Google display differences before comparison: Unicode width, surrounding whitespace, address whitespace and `臺/台`, ROC/Gregorian date separators, and numeric commas or trailing decimal zeros. Do not remove project-name punctuation or other identity-bearing characters. The SQLite row hash remains useful for source-history tracking, but it is not the final cloud dedupe authority.
 
 ## Main-Building Ratio
 

@@ -13,6 +13,32 @@ from update_google_sheet import VENDOR_HEADERS, cloud_new_rows
 
 
 class CloudDedupeTests(unittest.TestCase):
+    def test_normalizes_display_formats_without_treating_distinct_buildings_as_duplicates(self) -> None:
+        cloud = [
+            VENDOR_HEADERS[:7],
+            ["台東縣", "台東市", "臺東市 中山路1號", "A棟", "建案", "1150711", "1,000.00"],
+        ]
+        existing = {
+            "縣市": "台東縣",
+            "行政區": "台東市",
+            "建物坐落": "台東市中山路1號",
+            "棟及號": "A棟",
+            "建案名稱": "建案",
+            "交易日期": "0115/07/11",
+            "總價(萬元)": "1000",
+        }
+        distinct = dict(existing)
+        distinct["棟及號"] = "B棟"
+
+        with patch("update_google_sheet.sheet_values", return_value=cloud):
+            output, _, stats = cloud_new_rows(
+                object(), "spreadsheet-id", "Data", [existing, distinct]
+            )
+
+        self.assertEqual(output, [distinct])
+        self.assertEqual(stats["already_exists_in_cloud"], 1)
+        self.assertEqual(stats["rows_to_insert"], 1)
+
     def test_reads_only_business_key_columns(self) -> None:
         cloud = [
             VENDOR_HEADERS[:7],

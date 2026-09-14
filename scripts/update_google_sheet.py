@@ -7,7 +7,9 @@ import os
 import random
 import sys
 import time
+import unicodedata
 from collections import Counter
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -81,7 +83,12 @@ def execute_google_request(request: Any, *, operation: str, idempotent: bool = T
             return request.execute()
         except Exception as exc:
             status = _http_status(exc)
-            retryable = status == 429 or (idempotent and status in {500, 502, 503, 504})
+            timed_out = isinstance(exc, TimeoutError)
+            retryable = (
+                status == 429
+                or (idempotent and status in {500, 502, 503, 504})
+                or (idempotent and timed_out)
+            )
             if not retryable or retry_index >= max_retries:
                 raise
             retry_after = _retry_after_seconds(exc)
@@ -91,7 +98,8 @@ def execute_google_request(request: Any, *, operation: str, idempotent: bool = T
             elif delay:
                 delay = min(max_seconds, delay + random.uniform(0, min(1.0, base_seconds)))
             print(
-                f"Google Sheets API {operation} returned HTTP {status}; "
+                f"Google Sheets API {operation} returned "
+                f"{'a timeout' if timed_out else f'HTTP {status}'}; "
                 f"retry {retry_index + 1}/{max_retries} in {delay:.1f}s.",
                 file=sys.stderr,
             )
@@ -216,14 +224,55 @@ def missing_required_headers(row: dict[str, str]) -> list[str]:
     return [header for header in REQUIRED_HEADERS if not non_empty(row.get(header))]
 
 
+def normalized_key_text(value: Any) -> str:
+    return unicodedata.normalize("NFKC", str(value or "")).strip()
+
+
+def normalized_address_key(value: Any) -> str:
+    return "".join(normalized_key_text(value).split()).replace("臺", "台")
+
+
+def normalized_date_key(value: Any) -> str:
+    text = normalized_key_text(value)
+    digits = "".join(character for character in text if character.isdigit())
+    if len(digits) == 8:
+        year = int(digits[:4])
+        if year >= 1911:
+            year -= 1911
+        return f"{year:03d}{digits[4:]}"
+    if len(digits) == 7:
+        return digits
+    return digits.lstrip("0")
+
+
+def normalized_number_key(value: Any) -> str:
+    text = normalized_key_text(value).replace(",", "")
+    try:
+        return format(Decimal(text).normalize(), "f")
+    except (InvalidOperation, ValueError):
+        return text
+
+
 def vendor_key(row: dict[str, Any]) -> tuple[str, ...]:
-    fields = ["縣市", "行政區", "建案名稱", "建物坐落", "棟及號", "交易日期", "總價(萬元)"]
-    return tuple(str(row.get(field, "") or "").strip() for field in fields)
+    return (
+        normalized_key_text(row.get("縣市", "")).replace("臺", "台"),
+        normalized_key_text(row.get("行政區", "")).replace("臺", "台"),
+        normalized_key_text(row.get("建案名稱", "")),
+        normalized_address_key(row.get("建物坐落", "")),
+        normalized_key_text(row.get("棟及號", "")),
+        normalized_date_key(row.get("交易日期", "")),
+        normalized_number_key(row.get("總價(萬元)", "")),
+    )
 
 
 def writable_key(row: dict[str, Any]) -> tuple[str, ...]:
-    fields = ["建案名稱", "建物坐落", "棟及號", "交易日期", "總價(萬元)"]
-    return tuple(str(row.get(field, "") or "").strip() for field in fields)
+    return (
+        normalized_key_text(row.get("建案名稱", "")),
+        normalized_address_key(row.get("建物坐落", "")),
+        normalized_key_text(row.get("棟及號", "")),
+        normalized_date_key(row.get("交易日期", "")),
+        normalized_number_key(row.get("總價(萬元)", "")),
+    )
 
 
 def valid_payload_rows(rows: list[dict[str, str]]) -> list[dict[str, str]]:

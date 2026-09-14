@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "targets": {
+    "台北市": {
+      "spreadsheet_id": "1rIt6FvGNzXH8z9IZu7pCWdhNdV5ZORR91zpXtnnn4M8",
+      "sheet": "Data"
+    },
+    "台中市": {
+      "spreadsheet_id": "1nITlW51H08e3xe4AOhBVJFlXLzNN_nHThDC5PvCS2lk",
+      "sheet": "Data"
+    },
+    "基隆市": {
+      "spreadsheet_id": "1JLjgzaojo1JRiZlzrwI0NOX9C6KjRKu7Xc8wEMnq5qM",
+      "sheet": "Data"
+    },
+    "台南市": {
+      "spreadsheet_id": "1_ur_xhWGGN6XJtqTfGpYoS3OiSqNB9UpnMeu-GsvEfU",
+      "sheet": "Data"
+    },
+    "高雄市": {
+      "spreadsheet_id": "1QNX0HAZ8FNP0rwaRSHAYUQyYv_cPqUOyRyAlJOVJXPQ",
+      "sheet": "Data"
+    },
+    "新北市": {
+      "spreadsheet_id": "14nrQlVZSUMRTewe6R1iyP7FID1EflKc2G3m5uYjWvvo",
+      "sheet": "Data"
+    },
+    "宜蘭縣": {
+      "spreadsheet_id": "1iVutGhRz65irsIspCcPftUmUHL4VuslYhtYF4dkWCy4",
+      "sheet": "Data"
+    },
+    "桃園市": {
+      "spreadsheet_id": "1s24Cfm4Rk1CXzsQDwWUG18X29ov_cZPjGOt7Mt3GGXQ",
+      "sheet": "Data"
+    },
+    "嘉義市": {
+      "spreadsheet_id": "107H5vZ5OgVw5gryIFrcONqDR3vyeLJJEo08vAyxTR8g",
+      "sheet": "Data"
+    },
+    "新竹縣": {
+      "spreadsheet_id": "1d9Q1GJJaW3-jk4kZr4vvbp8tuvLcBAdEB6jnigeDXVc",
+      "sheet": "Data"
+    },
+    "苗栗縣": {
+      "spreadsheet_id": "1m7MNV8cI8Qf2Qlu5cETv3zCXRQBHpzS4_Q3eGKuGLLk",
+      "sheet": "Data"
+    },
+    "南投縣": {
+      "spreadsheet_id": "1dFiljsVQUIbl1i1KqSG3Zj7HAwzGQt8fNoNhIECJWPs",
+      "sheet": "Data"
+    },
+    "彰化縣": {
+      "spreadsheet_id": "194eAU4-8JrY6wBrbcRHcMkirqwKf2q5Ct8IYi6N9XcI",
+      "sheet": "Data"
+    },
+    "新竹市": {
+      "spreadsheet_id": "1K5biHXxJsLXi4QbJZ5CgFJcgg_J8IiytpIRpdlXCFQw",
+      "sheet": "Data"
+    },
+    "雲林縣": {
+      "spreadsheet_id": "1cOa0rrwDouqXiaQQ_LF9SBTEkMNOiT5_ib4sZ_eevoQ",
+      "sheet": "Data"
+    },
+    "嘉義縣": {
+      "spreadsheet_id": "1EqVWrY91MjVsGSwxdci6KOIEqaYwEzYzQmxYSYatmZE",
+      "sheet": "Data"
+    },
+    "屏東縣": {
+      "spreadsheet_id": "15PYDFQaZILmDC9brNrj-7sSws8P7UuMqgzro1vZ36B8",
+      "sheet": "Data"
+    },
+    "花蓮縣": {
+      "spreadsheet_id": "1lKaTxiQJsG7_Y-DKhSKrx4NRcPCblvPa_evQthGBVrI",
+      "sheet": "Data"
+    },
+    "台東縣": {
+      "spreadsheet_id": "1N-wEdST3AtbOi5y6EHOl8oakA7hCA_EvBDPOdOTCx5w",
+      "sheet": "Data"
+    },
+    "金門縣": {
+      "spreadsheet_id": "1DPPme9QL27N4iZq7rf48ltC4K98Nj0dXrF3cJqXaR7g",
+      "sheet": "Data"
+    },
+    "澎湖縣": {
+      "spreadsheet_id": "1Sy5FGSiJW_5GfC_pVOBjDehEuseHnguu4ssSt2Flv0E",
+      "sheet": "Data"
+    }
+  }
+}

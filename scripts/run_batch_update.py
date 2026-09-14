@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from city_config import city_config, resolve_city_names
+from city_config import city_config, resolve_city_names, split_city_tokens
 from target_config import (
     CityTarget,
     load_city_targets,
@@ -31,6 +31,7 @@ from update_google_sheet import (
 DEFAULT_DATA_DIR = "house_price/data"
 DEFAULT_DRY_RUN_CITY_DELAY_SECONDS = 2.5
 DEFAULT_APPLY_CITY_DELAY_SECONDS = 8.0
+CONFIGURED_CITY_TOKENS = {"configured", "targets", "已設定", "設定目標"}
 STATE_VERSION = 1
 PROCESSOR_VERSION = 1
 
@@ -506,7 +507,12 @@ def build_batch_summary(args: argparse.Namespace, city_summaries: list[dict[str,
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run LVR vendor-sheet updates for one or more supported cities.")
-    parser.add_argument("--cities", nargs="+", required=True, help="City names, aliases, all, or non-taipei.")
+    parser.add_argument(
+        "--cities",
+        nargs="+",
+        required=True,
+        help="City names, aliases, all, non-taipei, or configured (every city in --targets-file).",
+    )
     parser.add_argument("--mode", choices=["dry-run", "apply"], default="dry-run")
     parser.add_argument("--data-dir", default=DEFAULT_DATA_DIR)
     parser.add_argument(
@@ -583,6 +589,24 @@ def resolve_targets(args: argparse.Namespace, city_names: list[str]) -> dict[str
     return {city: CityTarget(city=city, spreadsheet_id=spreadsheet_id)}
 
 
+def resolve_city_selection(args: argparse.Namespace) -> tuple[list[str], dict[str, CityTarget]]:
+    tokens = split_city_tokens(args.cities)
+    configured = [token for token in tokens if token.lower() in CONFIGURED_CITY_TOKENS]
+    if configured:
+        if len(tokens) != 1:
+            raise ValueError("The configured selector cannot be combined with city names or other selectors.")
+        targets_file = str(args.targets_file or "").strip()
+        if not targets_file:
+            raise ValueError("The configured selector requires --targets-file or LVR_CITY_TARGETS_FILE.")
+        targets = load_city_targets(targets_file)
+        if not targets:
+            raise ValueError("The configured target file does not contain any cities.")
+        return list(targets), targets
+
+    city_names = resolve_city_names(args.cities)
+    return city_names, resolve_targets(args, city_names)
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -612,9 +636,8 @@ def main() -> int:
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         raise SystemExit(f"Invalid incremental update state: {exc}") from exc
 
-    city_names = resolve_city_names(args.cities)
     try:
-        targets = resolve_targets(args, city_names)
+        city_names, targets = resolve_city_selection(args)
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         raise SystemExit(f"Invalid city target configuration: {exc}") from exc
 

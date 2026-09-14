@@ -66,7 +66,10 @@ python "$SkillDir\scripts\run_batch_update.py" --cities 新竹市 --mode dry-run
 python "$SkillDir\scripts\run_batch_update.py" --cities 新北市 桃園市 高雄市 --mode dry-run --data-dir "$DataDir" --targets-file "$TargetsFile"
 python "$SkillDir\scripts\run_batch_update.py" --cities all --mode dry-run --data-dir "$DataDir" --targets-file "$TargetsFile"
 python "$SkillDir\scripts\run_batch_update.py" --cities all --mode dry-run --full-history --data-dir "$DataDir" --targets-file "$TargetsFile"
+python "$SkillDir\scripts\run_batch_update.py" --cities configured --mode dry-run --full-history --data-dir "$DataDir" --targets-file "$TargetsFile"
 ```
+
+Use `--cities configured` when a private target map intentionally contains a subset of the 22 jurisdictions. It selects exactly the cities present in that file, in file order. Keep `--cities all` for a complete 22-city map; never infer or reuse a target for an omitted city.
 
 Cloud writes require explicit apply authorization. An initial request that explicitly says `apply`, names the scope, and asks to proceed after validation counts as approval; otherwise wait for approval after the dry-run:
 

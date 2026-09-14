@@ -33,6 +33,14 @@ All 22 cities and counties:
 python "$SkillDir\scripts\run_batch_update.py" --cities all --mode dry-run --data-dir "$DataDir" --targets-file "$TargetsFile" --credentials "$CredentialPath"
 ```
 
+Every city explicitly configured in a partial private target map:
+
+```powershell
+python "$SkillDir\scripts\run_batch_update.py" --cities configured --mode dry-run --full-history --data-dir "$DataDir" --targets-file "$TargetsFile" --credentials "$CredentialPath"
+```
+
+`configured` selects only the unique canonical cities present in the target file, in file order. Use it for an intentionally incomplete collection such as a 21-Sheet folder without 連江縣; `all` continues to require all 22 jurisdictions.
+
 The current MOI ZIP is downloaded once. For each selected city the batch then:
 
 1. Exports transformed candidates.

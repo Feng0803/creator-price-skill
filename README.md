@@ -106,6 +106,8 @@ Copy-Item .\config.example.json .\city-targets.json
 
 `city-targets.json` 已列入 `.gitignore`。多縣市執行不接受共用 Spreadsheet ID。
 
+若私人 mapping 刻意只包含部分縣市，可使用 `--cities configured`，程式會依 mapping 順序更新其中已設定的城市；`--cities all` 仍代表完整 22 縣市。
+
 ### 5. 設定 Google 認證
 
 1. 在 Google Cloud 專案啟用 Google Sheets API。

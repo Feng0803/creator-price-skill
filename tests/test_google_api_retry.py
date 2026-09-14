@@ -59,6 +59,27 @@ class GoogleRetryTests(unittest.TestCase):
         self.assertEqual(request.calls, 2)
         sleeper.assert_called_once_with(0)
 
+    def test_retries_timeout_for_idempotent_request(self) -> None:
+        request = SequenceRequest([TimeoutError("read timed out"), {"ok": True}])
+        with patch.object(update_google_sheet.time, "sleep") as sleeper:
+            result = update_google_sheet.execute_google_request(
+                request,
+                operation="test read",
+            )
+        self.assertEqual(result, {"ok": True})
+        self.assertEqual(request.calls, 2)
+        sleeper.assert_called_once_with(0)
+
+    def test_non_idempotent_request_does_not_retry_timeout(self) -> None:
+        request = SequenceRequest([TimeoutError("write timed out"), {"ok": True}])
+        with self.assertRaises(TimeoutError):
+            update_google_sheet.execute_google_request(
+                request,
+                operation="insert",
+                idempotent=False,
+            )
+        self.assertEqual(request.calls, 1)
+
     def test_non_idempotent_request_does_not_retry_503(self) -> None:
         request = SequenceRequest([FakeHttpError(503), {"ok": True}])
         with self.assertRaises(FakeHttpError):

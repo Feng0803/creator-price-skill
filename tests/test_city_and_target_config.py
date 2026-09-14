@@ -13,7 +13,7 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 from city_config import ALL_CITY_NAMES, city_config, normalize_city_name, resolve_city_names
 from fetch_lvr_land import CITY_CODES as DOWNLOAD_CITY_CODES
-from run_batch_update import resolve_targets
+from run_batch_update import resolve_city_selection, resolve_targets
 from target_config import load_city_targets, selected_city_targets
 
 
@@ -78,6 +78,25 @@ class TargetConfigTests(unittest.TestCase):
         args = argparse.Namespace(targets_file="", spreadsheet_id="one-id")
         with self.assertRaisesRegex(ValueError, "exactly one city"):
             resolve_targets(args, ["台北市", "新北市"])
+
+    def test_configured_selector_uses_only_targets_in_file_order(self) -> None:
+        path = self.write_config(
+            {"targets": {"台北市": "taipei-id", "澎湖縣": "penghu-id"}}
+        )
+        args = argparse.Namespace(
+            cities=["configured"], targets_file=str(path), spreadsheet_id=""
+        )
+        cities, targets = resolve_city_selection(args)
+        self.assertEqual(cities, ["台北市", "澎湖縣"])
+        self.assertEqual(list(targets), cities)
+
+    def test_configured_selector_rejects_mixed_city_names(self) -> None:
+        path = self.write_config({"targets": {"台北市": "taipei-id"}})
+        args = argparse.Namespace(
+            cities=["configured", "新北市"], targets_file=str(path), spreadsheet_id=""
+        )
+        with self.assertRaisesRegex(ValueError, "cannot be combined"):
+            resolve_city_selection(args)
 
 
 if __name__ == "__main__":
