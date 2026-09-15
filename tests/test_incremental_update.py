@@ -24,6 +24,7 @@ from run_batch_update import (
     city_incremental_watermark,
     load_update_state,
     record_successful_apply,
+    should_stop_after_city,
 )
 
 
@@ -121,6 +122,11 @@ class IncrementalExportTests(unittest.TestCase):
         self.assertEqual(compact["exact_cloud_matches"], 250)
         self.assertEqual(compact["relaxed_cloud_matches"], 11)
         self.assertEqual(compact["rows_to_insert"], 1)
+
+    def test_apply_stops_after_a_city_failure_but_dry_run_can_continue(self) -> None:
+        self.assertTrue(should_stop_after_city("apply", {"status": "failed"}))
+        self.assertFalse(should_stop_after_city("apply", {"status": "ok"}))
+        self.assertFalse(should_stop_after_city("dry-run", {"status": "failed"}))
 
     def test_batch_summary_totals_keep_dedupe_breakdown(self) -> None:
         args = argparse.Namespace(

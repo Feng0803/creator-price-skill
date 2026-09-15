@@ -620,6 +620,10 @@ def resolve_city_selection(args: argparse.Namespace) -> tuple[list[str], dict[st
     return city_names, resolve_targets(args, city_names)
 
 
+def should_stop_after_city(mode: str, city_summary: dict[str, Any]) -> bool:
+    return mode == "apply" and city_summary.get("status") != "ok"
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -702,6 +706,8 @@ def main() -> int:
         if args.mode == "apply" and not args.trade_month and city_summary.get("status") == "ok":
             if record_successful_apply(update_state, city_summary):
                 write_update_state(state_path, update_state)
+        if should_stop_after_city(args.mode, city_summary):
+            break
         if index + 1 < len(city_names) and args.city_delay_seconds:
             time.sleep(args.city_delay_seconds)
     batch_summary = build_batch_summary(args, city_summaries, summary_output)
