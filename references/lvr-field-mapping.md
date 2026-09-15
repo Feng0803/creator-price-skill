@@ -54,13 +54,15 @@ Columns `A:B` and `U:Y` are formulas in Google Sheets. The updater writes only `
 
 ## Cloud Dedupe
 
-Use this business key:
+Treat a candidate as already present when:
 
 ```text
-縣市 + 行政區 + 建案名稱 + 建物坐落 + 棟及號 + 交易日期 + 總價(萬元)
+棟及號 + 交易日期 + 總價(萬元) are equal
+AND
+(建物坐落 is equal OR 建案名稱 is equal)
 ```
 
-All key fields are in `Data!A:G`. Read only that range from the target city's Spreadsheet, filter candidate rows locally, and send only the cloud-new rows to QueryPrice and the write step. Normalize harmless Google display differences before comparison: Unicode width, surrounding whitespace, address whitespace and `臺/台`, ROC/Gregorian date separators, and numeric commas or trailing decimal zeros. Do not remove project-name punctuation or other identity-bearing characters. The SQLite row hash remains useful for source-history tracking, but it is not the final cloud dedupe authority.
+Apply the same rule to duplicates within the candidate batch. All fields are in `Data!A:G`; read only that range from the target city's Spreadsheet, filter candidates locally, and send only cloud-new rows to QueryPrice and the write step. Normalize harmless Google display differences before comparison: Unicode width, surrounding whitespace, address whitespace and `臺/台`, ROC/Gregorian date separators, and numeric commas or trailing decimal zeros. Do not remove project-name punctuation or other identity-bearing characters. The SQLite row hash remains useful for source-history tracking, but it is not the final cloud dedupe authority.
 
 ## Main-Building Ratio
 
@@ -74,4 +76,4 @@ Town codes are loaded at runtime from the official `/SERVICE/CITY/<cityCode>/` e
 
 ## Project-Name Aliases
 
-Apply `references/project-name-aliases.json` before building the business key. If a project name still contains `?`, keep uploads blocked and run the automatic web-research procedure in `references/project-alias-resolution.md`. Ask the user only if the evidence remains ambiguous or conflicting. This avoids treating a corrupted and corrected project name as different transactions.
+Apply `references/project-name-aliases.json` before deduplication. If a project name still contains `?`, keep uploads blocked and run the automatic web-research procedure in `references/project-alias-resolution.md`. Ask the user only if the evidence remains ambiguous or conflicting. Correct aliases improve the E-column fallback match when an address changes between releases.

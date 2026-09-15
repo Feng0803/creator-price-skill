@@ -62,4 +62,9 @@ For top insertion, insert only `Data!C:T` cells at row 2, shift existing writabl
 
 ## Cloud Dedupe Range
 
-The business key uses `縣市`, `行政區`, `建案名稱`, `建物坐落`, `棟及號`, `交易日期`, and `總價(萬元)`. These fields are all available in `Data!A:G`, so normal dedupe must not download `A:Y`.
+Read `Data!A:G` and compare normalized values. Treat a candidate as an existing transaction when all of the following hold:
+
+- D `棟及號`, F `交易日期`, and G `總價(萬元)` are equal.
+- Either C `建物坐落` or E `建案名稱` is equal.
+
+The same rule applies to duplicates within one candidate batch. Normal dedupe must not download `A:Y`.

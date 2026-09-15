@@ -45,7 +45,7 @@ The current MOI ZIP is downloaded once. For each selected city the batch then:
 
 1. Exports transformed candidates.
 2. Reads `Data!A:G` once from that city's target.
-3. Filters cloud-existing rows before QueryPrice calls.
+3. Filters cloud-existing rows before QueryPrice calls using equal D/F/G plus equal C or E.
 4. Loads official town codes dynamically.
 5. Fetches QueryPrice details only for cloud-new rows.
 6. Passes the filtered CSV as `--pre-deduped` and produces a dry-run summary without downloading `A:G` again.
@@ -86,6 +86,8 @@ Review per city:
 Spreadsheet ID
 Local candidates
 Already exists in cloud
+Exact cloud matches
+Relaxed D/F/G + C/E matches
 Duplicate input rows
 Rows to insert
 Target range

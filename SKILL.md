@@ -21,7 +21,9 @@ Read `references/google-api-auth.md` only when authentication fails or the user 
 
 ## Target Routing
 
-Use a private JSON target map passed with `--targets-file` or `LVR_CITY_TARGETS_FILE`. Start from `config.example.json`; do not commit the filled file.
+Use a JSON target map passed with `--targets-file` or `LVR_CITY_TARGETS_FILE`. A distribution may intentionally include a public target map for shared Spreadsheets. For user-specific targets, start from `config.example.json`, keep the filled file private, and do not commit it.
+
+This repository includes `city-targets-top10.json`, a public mapping for 21 configured targets without 連江縣. Use `--cities configured` with that file. Keep `--cities all` for a complete 22-city map.
 
 ```json
 {
@@ -85,7 +87,7 @@ Pass `--credentials C:\path\to\service-account.json` when not using ADC. Keep cr
 2. For apply mode, verify access, the full header, and formula anchors for every selected target before writing any city; use the combined one-request preflight.
 3. Download the current MOI ZIP once and store normalized records in SQLite.
 4. For each city, export only SQLite records newer than its last successful apply watermark. With no watermark, with `--trade-month`, or with `--full-history`, export the requested history instead.
-5. Always read that city's cloud `Data!A:G`, build business keys locally, and retain cloud-new rows. The incremental watermark is an optimization, never the final dedupe authority.
+5. Always read that city's cloud `Data!A:G` and deduplicate locally. Treat a candidate as existing when D `棟及號`, F `交易日期`, and G `總價(萬元)` match and either C `建物坐落` or E `建案名稱` also matches after normalization. Apply the same rule within the candidate batch. The incremental watermark is an optimization, never the final dedupe authority.
 6. If a transformed project name still contains `?`, automatically run the evidence-backed alias-resolution loop below, update the local alias map, and rerun the affected cities. Ask the user only when reliable sources remain ambiguous or conflicting.
 7. Load current town codes from the official MOI `/SERVICE/CITY/<code>/` endpoint, then query official QueryPrice only for cloud-new rows that need `主建物佔比`.
 8. Run `update_google_sheet.py --pre-deduped` in dry-run mode and emit only compact summaries and a local payload; do not download `A:G` again.
@@ -98,7 +100,7 @@ Do not paste full CSVs, cloud cell dumps, or payload JSON into chat. Read compac
 
 The batch runner stores per-city watermarks in `<data-dir>/processed/batch_update_state.json`. It advances a city only after that city's apply finishes successfully. Dry-runs, failed applies, and explicit `--trade-month` runs do not advance state. A processor-version or target Spreadsheet change discards the affected saved watermark and causes a safe full scan.
 
-Use the default mode-specific delay between cities (2.5 seconds for dry-run and 8 seconds for apply). Google API calls retry HTTP 429 with bounded exponential backoff; idempotent reads and updates may also retry transient 5xx responses. Non-idempotent cell insertion retries 429 only. Keep `--full-history` for periodic audits or recovery after replacing/restoring the SQLite database.
+Use the default mode-specific delay between cities (2.5 seconds for dry-run and 8 seconds for apply). Google API calls retry HTTP 429 with bounded exponential backoff; idempotent reads and updates may also retry timeouts and transient 5xx responses. Non-idempotent cell insertion retries 429 only. Keep `--full-history` for periodic audits or recovery after replacing/restoring the SQLite database.
 
 ## Write Safety
 
@@ -123,6 +125,8 @@ City: <city>
 Spreadsheet ID: <id>
 Local candidates: <N>
 Already exists in cloud: <X>
+Exact cloud matches: <N>
+Relaxed D/F/G + C/E matches: <N>
 Rows to insert: <N-X>
 Target range: Data!C2:T<end>
 Formula verified: <true|false>
@@ -149,7 +153,7 @@ The update request authorizes the read-only web research and local alias-file ed
 - The selected target map has complete and unique targets.
 - Every target has exactly the expected 25 `Data!A:Y` columns.
 - Cloud dedupe reads only `Data!A:G`.
-- No duplicate business key is inserted.
+- No duplicate matching D/F/G plus either C or E is inserted.
 - New rows contain `建物坐落`, `建案名稱`, `交易日期`, and `總價(萬元)`.
 - Formula anchors remain at row 2 after insertion.
 - A repeated run reports zero new rows unless the cloud or official release changed.

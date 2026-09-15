@@ -275,6 +275,50 @@ def writable_key(row: dict[str, Any]) -> tuple[str, ...]:
     )
 
 
+def stable_transaction_key(row: dict[str, Any]) -> tuple[str, ...]:
+    """Return the stable D/F/G portion of the cloud dedupe key."""
+    return (
+        normalized_key_text(row.get("棟及號", "")),
+        normalized_date_key(row.get("交易日期", "")),
+        normalized_number_key(row.get("總價(萬元)", "")),
+    )
+
+
+def add_to_transaction_match_index(
+    index: dict[tuple[str, ...], tuple[set[str], set[str]]],
+    row: dict[str, Any],
+) -> None:
+    """Index a D/F/G key by normalized C address and E project name."""
+    key = stable_transaction_key(row)
+    addresses, projects = index.setdefault(key, (set(), set()))
+    addresses.add(normalized_address_key(row.get("建物坐落", "")))
+    projects.add(normalized_key_text(row.get("建案名稱", "")))
+
+
+def build_transaction_match_index(
+    rows: list[dict[str, Any]],
+) -> dict[tuple[str, ...], tuple[set[str], set[str]]]:
+    index: dict[tuple[str, ...], tuple[set[str], set[str]]] = {}
+    for row in rows:
+        add_to_transaction_match_index(index, row)
+    return index
+
+
+def matches_transaction_index(
+    row: dict[str, Any],
+    index: dict[tuple[str, ...], tuple[set[str], set[str]]],
+) -> bool:
+    """Match D/F/G when either C address or E project name also agrees."""
+    key = stable_transaction_key(row)
+    if key not in index:
+        return False
+    addresses, projects = index[key]
+    return (
+        normalized_address_key(row.get("建物坐落", "")) in addresses
+        or normalized_key_text(row.get("建案名稱", "")) in projects
+    )
+
+
 def valid_payload_rows(rows: list[dict[str, str]]) -> list[dict[str, str]]:
     return [row for row in rows if has_any_writable_value(row) and not missing_required_headers(row)]
 
@@ -385,30 +429,40 @@ def cloud_new_rows(
         raise SystemExit(f"Cloud {target_sheet} header does not match expected vendor schema.")
 
     existing_rows = [row_dict_from_values(headers, values) for values in sheet_rows[1:]]
-    existing_full_keys = {vendor_key(row) for row in existing_rows}
     existing_writable_keys = {writable_key(row) for row in existing_rows}
+    existing_transaction_index = build_transaction_match_index(existing_rows)
 
     output: list[dict[str, str]] = []
     seen_input_keys: set[tuple[str, ...]] = set()
+    seen_transaction_index: dict[tuple[str, ...], tuple[set[str], set[str]]] = {}
     already_exists = 0
+    exact_cloud_matches = 0
+    relaxed_cloud_matches = 0
     duplicate_input_rows = 0
     valid_rows = valid_payload_rows(rows)
     for row in valid_rows:
-        full_key = vendor_key(row)
         compact_key = writable_key(row)
-        if full_key in existing_full_keys or compact_key in existing_writable_keys:
+        if compact_key in existing_writable_keys:
             already_exists += 1
+            exact_cloud_matches += 1
             continue
-        if compact_key in seen_input_keys:
+        if matches_transaction_index(row, existing_transaction_index):
+            already_exists += 1
+            relaxed_cloud_matches += 1
+            continue
+        if compact_key in seen_input_keys or matches_transaction_index(row, seen_transaction_index):
             duplicate_input_rows += 1
             continue
         seen_input_keys.add(compact_key)
+        add_to_transaction_match_index(seen_transaction_index, row)
         output.append(row)
 
     cloud_last_data_row = last_data_row(sheet_rows)
     stats = {
         "local_new_rows": len(valid_rows),
         "already_exists_in_cloud": already_exists,
+        "exact_cloud_matches": exact_cloud_matches,
+        "relaxed_cloud_matches": relaxed_cloud_matches,
         "duplicate_input_rows": duplicate_input_rows,
         "rows_to_insert": len(output),
         "cloud_last_data_row": cloud_last_data_row,

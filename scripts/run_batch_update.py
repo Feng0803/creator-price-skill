@@ -33,7 +33,7 @@ DEFAULT_DRY_RUN_CITY_DELAY_SECONDS = 2.5
 DEFAULT_APPLY_CITY_DELAY_SECONDS = 8.0
 CONFIGURED_CITY_TOKENS = {"configured", "targets", "已設定", "設定目標"}
 STATE_VERSION = 1
-PROCESSOR_VERSION = 1
+PROCESSOR_VERSION = 2
 
 
 def script_dir() -> Path:
@@ -433,6 +433,8 @@ def run_city(
         for key in (
             "local_new_rows",
             "already_exists_in_cloud",
+            "exact_cloud_matches",
+            "relaxed_cloud_matches",
             "duplicate_input_rows",
             "rows_to_insert",
             "cloud_last_data_row",
@@ -472,6 +474,8 @@ def compact_city_summary(summary: dict[str, Any]) -> dict[str, Any]:
         "source_first_seen_after": summary.get("source_first_seen_after"),
         "source_first_seen_watermark": summary.get("source_first_seen_watermark"),
         "already_exists_in_cloud": summary.get("already_exists_in_cloud"),
+        "exact_cloud_matches": summary.get("exact_cloud_matches"),
+        "relaxed_cloud_matches": summary.get("relaxed_cloud_matches"),
         "rows_to_insert": summary.get("rows_to_insert"),
         "inserted_rows": summary.get("inserted_rows"),
         "target_range": summary.get("target_range"),
@@ -486,6 +490,8 @@ def build_batch_summary(args: argparse.Namespace, city_summaries: list[dict[str,
     compact = [compact_city_summary(summary) for summary in city_summaries]
     inserted_total = sum(int(item.get("inserted_rows") or 0) for item in compact)
     rows_to_insert_total = sum(int(item.get("rows_to_insert") or 0) for item in compact)
+    exact_matches_total = sum(int(item.get("exact_cloud_matches") or 0) for item in compact)
+    relaxed_matches_total = sum(int(item.get("relaxed_cloud_matches") or 0) for item in compact)
     failed = [item for item in compact if item.get("status") != "ok"]
     return {
         "mode": args.mode,
@@ -499,6 +505,8 @@ def build_batch_summary(args: argparse.Namespace, city_summaries: list[dict[str,
         "failed_count": len(failed),
         "rows_to_insert_total": rows_to_insert_total,
         "inserted_rows_total": inserted_total,
+        "exact_cloud_matches_total": exact_matches_total,
+        "relaxed_cloud_matches_total": relaxed_matches_total,
         "summary_output": str(output_path),
         "cities": compact,
         "finished_at": datetime.now(timezone.utc).isoformat(),

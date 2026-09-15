@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import json
 import sqlite3
 import sys
@@ -18,6 +19,8 @@ from export_vendor_data import load_lvr_records
 from run_batch_update import (
     PROCESSOR_VERSION,
     STATE_VERSION,
+    build_batch_summary,
+    compact_city_summary,
     city_incremental_watermark,
     load_update_state,
     record_successful_apply,
@@ -102,6 +105,44 @@ class IncrementalExportTests(unittest.TestCase):
             state = load_update_state(state_path)
         self.assertEqual(state["cities"], {})
         self.assertEqual(state["reset_from_processor_version"], PROCESSOR_VERSION - 1)
+
+    def test_compact_summary_keeps_dedupe_breakdown(self) -> None:
+        compact = compact_city_summary(
+            {
+                "city": "台中市",
+                "already_exists_in_cloud": 261,
+                "exact_cloud_matches": 250,
+                "relaxed_cloud_matches": 11,
+                "rows_to_insert": 1,
+            }
+        )
+
+        self.assertEqual(compact["already_exists_in_cloud"], 261)
+        self.assertEqual(compact["exact_cloud_matches"], 250)
+        self.assertEqual(compact["relaxed_cloud_matches"], 11)
+        self.assertEqual(compact["rows_to_insert"], 1)
+
+    def test_batch_summary_totals_keep_dedupe_breakdown(self) -> None:
+        args = argparse.Namespace(
+            mode="dry-run",
+            targets_file="targets.json",
+            state_file="state.json",
+            full_history=True,
+            city_delay_seconds=0.0,
+            cities=["configured"],
+        )
+        summary = build_batch_summary(
+            args,
+            [
+                {"city": "台中市", "status": "ok", "exact_cloud_matches": 250, "relaxed_cloud_matches": 11, "rows_to_insert": 1},
+                {"city": "桃園市", "status": "ok", "exact_cloud_matches": 644, "relaxed_cloud_matches": 54, "rows_to_insert": 4},
+            ],
+            Path("summary.json"),
+        )
+
+        self.assertEqual(summary["exact_cloud_matches_total"], 894)
+        self.assertEqual(summary["relaxed_cloud_matches_total"], 65)
+        self.assertEqual(summary["rows_to_insert_total"], 5)
 
 
 if __name__ == "__main__":
