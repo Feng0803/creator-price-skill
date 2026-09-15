@@ -44,7 +44,7 @@ python scripts/run_batch_update.py --cities all --mode apply
 
 ## Supported City Mapping
 
-Keep this mapping in code, preferably in `scripts/city_config.py` or `config.example.json`.
+Historical planning example below; current canonical city codes and `Data` sheet routing are defined in `scripts/city_config.py`, and the bundled 21-city Spreadsheet targets are in `city-targets-top10.json`.
 
 ```json
 {

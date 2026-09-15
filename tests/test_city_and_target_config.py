@@ -12,8 +12,9 @@ SCRIPT_DIR = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPT_DIR))
 
 from city_config import ALL_CITY_NAMES, city_config, normalize_city_name, resolve_city_names
+from export_vendor_data import default_alias_path, load_project_name_aliases
 from fetch_lvr_land import CITY_CODES as DOWNLOAD_CITY_CODES
-from run_batch_update import resolve_city_selection, resolve_targets
+from run_batch_update import BUNDLED_TARGETS_FILE, resolve_city_selection, resolve_targets
 from target_config import load_city_targets, selected_city_targets
 
 
@@ -57,10 +58,30 @@ class TargetConfigTests(unittest.TestCase):
         self.assertEqual(targets["台北市"].spreadsheet_id, "taipei-id")
         self.assertEqual(targets["台中市"].spreadsheet_id, "taichung-id")
 
-    def test_example_config_covers_all_current_cities(self) -> None:
-        path = Path(__file__).resolve().parents[1] / "config.example.json"
-        targets = load_city_targets(path)
-        self.assertEqual(set(targets), set(ALL_CITY_NAMES))
+    def test_bundled_config_has_21_independent_targets(self) -> None:
+        targets = load_city_targets(BUNDLED_TARGETS_FILE)
+        self.assertEqual(len(targets), 21)
+        self.assertEqual(set(targets), set(ALL_CITY_NAMES) - {"連江縣"})
+
+    def test_bundled_project_aliases_load_without_configuration(self) -> None:
+        bundled_aliases = json.loads(default_alias_path().read_text(encoding="utf-8"))
+        loaded_aliases = load_project_name_aliases()
+        self.assertTrue(bundled_aliases)
+        for source_name, resolved_name in bundled_aliases.items():
+            self.assertEqual(loaded_aliases[source_name], resolved_name)
+
+    def test_configured_selector_defaults_to_bundled_targets(self) -> None:
+        args = argparse.Namespace(cities=["configured"], targets_file="", spreadsheet_id="")
+        cities, targets = resolve_city_selection(args)
+        self.assertEqual(cities, list(load_city_targets(BUNDLED_TARGETS_FILE)))
+        self.assertEqual(list(targets), cities)
+        self.assertEqual(args.targets_file, str(BUNDLED_TARGETS_FILE))
+
+    def test_named_city_defaults_to_bundled_target(self) -> None:
+        args = argparse.Namespace(cities=["台北市"], targets_file="", spreadsheet_id="")
+        cities, targets = resolve_city_selection(args)
+        self.assertEqual(cities, ["台北市"])
+        self.assertEqual(targets["台北市"], load_city_targets(BUNDLED_TARGETS_FILE)["台北市"])
 
     def test_rejects_shared_spreadsheet(self) -> None:
         path = self.write_config(

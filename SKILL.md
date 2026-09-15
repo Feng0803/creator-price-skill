@@ -21,9 +21,9 @@ Read `references/google-api-auth.md` only when authentication fails or the user 
 
 ## Target Routing
 
-Use a JSON target map passed with `--targets-file` or `LVR_CITY_TARGETS_FILE`. A distribution may intentionally include a public target map for shared Spreadsheets. For user-specific targets, start from `config.example.json`, keep the filled file private, and do not commit it.
+This repository includes `city-targets-top10.json`, the default target map for 21 independent Spreadsheets without 連江縣. `--cities configured` and named cities use this map automatically when no `--targets-file` is given. It routes by city but does not grant access: the user's Google credentials must have Editor permission on every selected target.
 
-This repository includes `city-targets-top10.json`, a public mapping for 21 configured targets without 連江縣. Use `--cities configured` with that file. Keep `--cities all` for a complete 22-city map.
+The bundled `references/project-name-aliases.json` is loaded automatically. Use `--targets-file` or `LVR_CITY_TARGETS_FILE` only to override city routing, such as for the complete 22-city collection. Keep user-specific maps private and never infer a missing target.
 
 ```json
 {
@@ -44,7 +44,7 @@ Treat routing as a safety boundary:
 
 ## Supported Cities
 
-The 22 current jurisdictions and MOI codes are:
+The program supports these 22 jurisdictions and MOI codes; the bundled target map currently configures 21:
 
 ```text
 A 台北市  B 台中市  C 基隆市  D 台南市  E 高雄市  F 新北市
@@ -57,29 +57,26 @@ Normalize `臺北/臺中/臺南/臺東` variants to the canonical `台` names us
 
 ## Preferred Batch Commands
 
-Run from the project that owns the local data directory. `$SkillDir` is the installed skill directory, not necessarily this development repository.
+Use one stable data directory for both phases. `$SkillDir` is the installed skill directory. Default routing needs no target-file argument:
 
 ```powershell
 $SkillDir = "<INSTALLED_SKILL_DIR>"
-$DataDir = ".\house_price\data"
-$TargetsFile = "C:\private\city-targets.json"
+$DataDir = "$SkillDir\house_price\data"
+$CredentialPath = "C:\private\lvr-service-account.json"
 
-python "$SkillDir\scripts\run_batch_update.py" --cities 新竹市 --mode dry-run --data-dir "$DataDir" --targets-file "$TargetsFile"
-python "$SkillDir\scripts\run_batch_update.py" --cities 新北市 桃園市 高雄市 --mode dry-run --data-dir "$DataDir" --targets-file "$TargetsFile"
-python "$SkillDir\scripts\run_batch_update.py" --cities all --mode dry-run --data-dir "$DataDir" --targets-file "$TargetsFile"
-python "$SkillDir\scripts\run_batch_update.py" --cities all --mode dry-run --full-history --data-dir "$DataDir" --targets-file "$TargetsFile"
-python "$SkillDir\scripts\run_batch_update.py" --cities configured --mode dry-run --full-history --data-dir "$DataDir" --targets-file "$TargetsFile"
+python "$SkillDir\scripts\run_batch_update.py" --cities configured --mode dry-run --data-dir "$DataDir" --credentials "$CredentialPath"
+python "$SkillDir\scripts\run_batch_update.py" --cities configured --mode apply --skip-fetch --data-dir "$DataDir" --credentials "$CredentialPath"
 ```
 
-Use `--cities configured` when a private target map intentionally contains a subset of the 22 jurisdictions. It selects exactly the cities present in that file, in file order. Keep `--cities all` for a complete 22-city map; never infer or reuse a target for an omitted city.
+The first command fetches the official current ZIP; the second reuses the same SQLite source after a clean dry-run. `--cities configured` selects exactly the bundled or explicitly supplied targets. Use `--targets-file` with a complete custom map for `--cities all`; never infer or reuse a target for 連江縣.
 
 Cloud writes require explicit apply authorization. An initial request that explicitly says `apply`, names the scope, and asks to proceed after validation counts as approval; otherwise wait for approval after the dry-run:
 
 ```powershell
-python "$SkillDir\scripts\run_batch_update.py" --cities all --mode apply --data-dir "$DataDir" --targets-file "$TargetsFile"
+python "$SkillDir\scripts\run_batch_update.py" --cities configured --mode apply --skip-fetch --data-dir "$DataDir" --credentials "$CredentialPath"
 ```
 
-Pass `--credentials C:\path\to\service-account.json` when not using ADC. Keep credentials outside the repository and share every target Spreadsheet with the service-account email.
+Pass `--credentials C:\path\to\service-account.json` when not using ADC. Keep credentials outside the repository and share every selected target Spreadsheet with the service-account email. Never print or commit the key.
 
 ## Workflow
 
@@ -92,7 +89,7 @@ Pass `--credentials C:\path\to\service-account.json` when not using ADC. Keep cr
 7. Load current town codes from the official MOI `/SERVICE/CITY/<code>/` endpoint, then query official QueryPrice only for cloud-new rows that need `主建物佔比`.
 8. Run `update_google_sheet.py --pre-deduped` in dry-run mode and emit only compact summaries and a local payload; do not download `A:G` again.
 9. Report each city's target, local candidates, cloud matches, rows to insert, formula status, detail-ratio coverage, and any aliases added with their sources.
-10. If apply authorization was explicit in the initial request, proceed after a clean dry-run without asking redundantly. Otherwise wait for explicit approval. In apply mode, insert only confirmed `C:T` cells at row 2, reset formula anchors, and read back the first and last inserted rows.
+10. If apply authorization was explicit in the initial request, proceed after a clean dry-run without asking redundantly; otherwise wait. Use `--skip-fetch` with the same data directory, target map, and alias file so apply reuses the verified official source. Recheck cloud dedupe and all-target schema/formula preflight before writing. In apply mode, insert only confirmed `C:T` cells at row 2, reset formula anchors, and read back the first and last inserted rows.
 
 Do not paste full CSVs, cloud cell dumps, or payload JSON into chat. Read compact summary JSON files so cloud data does not consume model context.
 

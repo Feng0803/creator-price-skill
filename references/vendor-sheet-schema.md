@@ -12,7 +12,7 @@ Each county or city has its own Google Spreadsheet. Every spreadsheet uses:
 - Formula columns: `A:B` and `U:Y`
 - Writable columns: `C:T`
 
-The Spreadsheet ID comes from the private city target map. It is not a stable property of the skill and must not be inferred from another city.
+The bundled `city-targets-top10.json` routes 21 cities to independent Spreadsheet IDs; a supplied target map can override it. Routing is not permission: the chosen Google credentials must have access. Never infer a missing city from another city's ID.
 
 ## Columns
 

@@ -1,16 +1,16 @@
 # 內政部實價登錄分縣市 Google Sheet 更新 Skill
 
-這個 Skill 會下載內政部最新一期預售屋實價登錄資料，整理進本機 SQLite，再依 target mapping 更新各縣市獨立的 Google Spreadsheet。程式支援台灣全部 22 縣市，每份試算表統一使用 `Data` 分頁。
+這個 Skill 會抓取內政部最新一期預售屋資料，整理進本機 SQLite，再更新各縣市獨立的 Google Spreadsheet。程式支援 22 縣市；此 repository 內建 21 份 Google Sheet 的 city mapping（不含連江縣），每份使用 `Data` 分頁。
 
-本文件提供安裝與交給 AI Tool 執行的完整流程。正式寫入前預設先跑 dry-run；憑證必須留在使用者本機。Spreadsheet ID 可使用 repository 內刻意公開的 mapping，或由使用者建立不提交 Git 的私人 mapping。
+`city-targets-top10.json` 和 `references/project-name-aliases.json` 都隨 repository 提供，不必再填建案或縣市 mapping。新使用者仍須自行準備有權限的 Google 憑證；公開的 Spreadsheet ID 不會授予編輯權限。腳本預設模式是 dry-run；單一 Prompt 會先驗證全部目標，再依其中的明確授權 apply。
 
 ## 功能摘要
 
 - 一次下載內政部 current ZIP，再依 target mapping 中選定的縣市處理。
 - 將正規化資料保存於本機 SQLite，後續可做增量更新。
-- 每個縣市只讀自己的 `Data!A:G` 做雲端去重：D/F/G 相同且 C 或 E 至少一項相同，即視為既有交易。
+- 每個縣市唯讀自己的 `Data!A:G`，取其中 C:G 去重：D/F/G 相同且 C 或 E 至少一項相同，即視為既有交易。
 - 只對雲端尚未存在的資料查詢官方 QueryPrice 詳細欄位，降低執行時間與請求量。
-- 建案名稱含無法辨識字元 `?` 時，AI 會先依可驗證網路來源研究、更新別名表，再重跑；無法唯一判定時停止，不猜測。
+- 建案別名預設從內建 JSON 載入；新出現的無法辨識字元 `?` 由 AI 依可驗證網路來源研究、補入別名表並重跑；無法唯一判定時停止，不猜測。
 - dry-run 不修改 Google Sheet，也不推進增量水位。
 - apply 前會預檢全部目標的權限、欄位與公式。
 - 正式寫入只操作 `Data!C:T`；`A:B` 與 `U:Y` 公式欄會保留並重新驗證。
@@ -45,9 +45,9 @@ ln -s "<REPO_DIR>" ~/.codex/skills/lvr-land-vendor-sheet
 
 完成後重新開啟工作階段，並在提示詞中指定 `$lvr-land-vendor-sheet`。若使用其他支援本機 Skill 的 AI Tool，請把整個 repository 安裝到該工具的 skills 目錄；若工具不支援自動發現，就直接附上 `<REPO_DIR>/SKILL.md` 的路徑。
 
-### 3. 安裝 Python 依賴
+### 3. Python 環境
 
-建議使用 Python 3.10 以上與獨立虛擬環境。
+建議使用 Python 3.10 以上與獨立虛擬環境。可先自行安裝下列依賴；單一 Prompt 也會要求 AI 在缺少依賴時於 repository 內建立 `.venv` 並安裝。
 
 Linux / macOS：
 
@@ -65,30 +65,13 @@ python -m venv .venv
 python -m pip install -r .\scripts\requirements.txt
 ```
 
-### 4. 準備 Google Spreadsheet mapping
+### 4. 內建 city mapping 與建案 mapping
 
-此 Skill 會更新既有試算表，不會自動建立新模板。程式支援完整 22 縣市；目前 repository 另附 `city-targets-top10.json`，其中是已公開的 21 份既有目標，不含連江縣。使用這份 mapping 時應選擇 `--cities configured`。
+- `city-targets-top10.json` 已設定 21 份獨立試算表，沒有連江縣；`--cities configured` 無須再提供 `--targets-file`，會依此檔案順序處理 21 縣市。指定單一已設定縣市時也可直接使用內建目標。
+- `references/project-name-aliases.json` 已包含既有建案別名，程式預設自動載入；若最新資料又有無法辨識名稱，單一 Prompt 會要求 AI 依來源證據補入並重跑。
+- 此 Skill 只更新既有試算表，不建立模板。每份目標須有符合 [欄位與公式規格](references/vendor-sheet-schema.md) 的 `Data` 分頁，且使用者的 Service Account 必須對全部選定目標有 Editor 權限。內建 ID 是 routing，不是存取權限。
 
-不論使用公開或私人 mapping，每個縣市都必須：
-
-- 使用不同的 Spreadsheet ID。
-- 有一個名稱完全相同的 `Data` 分頁。
-- 欄位與公式符合 [vendor-sheet-schema.md](references/vendor-sheet-schema.md)。
-- 將試算表分享給 Service Account email，權限設為 Editor。
-
-若要使用自己的目標，複製範例設定並填入需要的 Spreadsheet ID：
-
-```bash
-cp config.example.json city-targets.json
-```
-
-Windows PowerShell：
-
-```powershell
-Copy-Item .\config.example.json .\city-targets.json
-```
-
-格式如下：
+若要改用自己的試算表，可自行建立私人 `city-targets.json`，僅列出要更新的縣市並以 `--targets-file` 指定；此檔已列入 `.gitignore`，不得放入憑證。格式例如：
 
 ```json
 {
@@ -100,9 +83,7 @@ Copy-Item .\config.example.json .\city-targets.json
 }
 ```
 
-`city-targets.json` 已列入 `.gitignore`。多縣市執行不接受共用 Spreadsheet ID。repository 內的 `city-targets-top10.json` 則是刻意公開並追蹤的共用 routing，不應放入任何憑證。
-
-mapping 只包含部分縣市時使用 `--cities configured`，程式會依 mapping 順序更新其中已設定的城市；`--cities all` 仍代表完整 22 縣市。
+私人 mapping 中每個城市需有不同的 Spreadsheet ID；部分縣市用 `--cities configured`，完整 22 縣市才用 `--cities all`。不可從其他城市推測連江縣的目標。
 
 ### 5. 設定 Google 認證
 
@@ -118,34 +99,29 @@ mapping 只包含部分縣市時使用 `--cities configured`，程式會依 mapp
 
 ## 交給 AI Tool 前要提供的資訊
 
-先準備以下四個絕對路徑：
+先把這個 repository 安裝成 AI Tool 可讀的 `lvr-land-vendor-sheet`，再準備一個必填資訊：Service Account JSON 的本機絕對路徑。不要貼憑證內容。若使用其他 AI Tool，須能讀取 `SKILL.md`、執行本機 Python、存取官方與 Google API，並在需要研究新建案別名時具備網路搜尋能力。
 
-- `<SKILL_DIR>`：本 repository。
-- `<DATA_DIR>`：存放下載資料、SQLite、cache、摘要與增量狀態的目錄。
-- `<TARGETS_FILE>`：公開的 `city-targets-top10.json`，或使用者自己的私人 `city-targets.json`。
-- `<SERVICE_ACCOUNT_JSON_PATH>`：repository 外的 Service Account JSON。
-
-AI 只需要路徑，不需要看到或回傳金鑰內容。
+Prompt 會從 SKILL 所在 repository 自動使用內建兩份 mapping，並以 `<SKILL_DIR>/house_price/data` 作為固定資料目錄；可在 Prompt 中改指定另一個持久化資料目錄。需要更新 22 縣市或自己的試算表時，另給私人 mapping 的絕對路徑，不要直接修改內建公開 mapping。
 
 ## 推薦的完整更新 Prompt
 
-### 單一 Prompt：dry-run 通過後直接 apply
-
-若是可信任且可長時間執行的 AI agent，也可使用一個提示詞完成；這段文字已包含正式寫入授權：
+把下方的 `<SERVICE_ACCOUNT_JSON_PATH>` 換成你自己的憑證檔案絕對路徑。這個單一 Prompt 已明確授權 dry-run 通過後 apply；若有阻斷異常則不授權開始寫入。
 
 ```text
-請使用 $lvr-land-vendor-sheet（SKILL.md：<SKILL_DIR>/SKILL.md），以 <DATA_DIR>、<TARGETS_FILE> 與 <SERVICE_ACCOUNT_JSON_PATH> 抓取內政部最新一期預售屋資料，使用 --cities configured 更新 mapping 內已設定的全部獨立 Google Spreadsheet。
+請使用 $lvr-land-vendor-sheet（此 repository 的 SKILL.md）更新內建 city-targets-top10.json 設定的全部 21 份獨立 Google Spreadsheet；建案別名使用內建 references/project-name-aliases.json。我的 Service Account JSON 路徑是 <SERVICE_ACCOUNT_JSON_PATH>，只讀取檔案做認證，不要顯示或複製內容。以 SKILL.md 所在 repository 的 house_price/data 為固定 DATA_DIR；若缺少 Python 依賴，先在 repository 內建立 .venv 並安裝 scripts/requirements.txt。
 
-先執行完整 dry-run，包含本機 SQLite 正規化、增量候選、雲端 Data!A:G 去重、QueryPrice 補值、公式驗證與建案名稱檢查。去重時 D 棟及號、F 交易日期、G 總價必須相同，且 C 地址或 E 建案名稱至少一項相同；同批候選也使用這個規則。若名稱含「?」或編碼損壞，請依 SKILL.md 自動進行有來源證據的網路研究、更新 references/project-name-aliases.json，並重跑受影響縣市；無法唯一判定時停止，不可猜測。
+先用 --cities configured 完成全部 21 縣市 dry-run：下載內政部最新一期預售屋 current ZIP、更新本機 SQLite、產生增量候選、唯讀各雲端 Data!A:G 表頭和交易資料，取其中 C:G 依「D 棟及號、F 交易日期、G 總價相同，且 C 建物坐落或 E 建案名稱相同」去重，同批候選也用同一規則。只對雲端新資料進行官方 QueryPrice 補值，並驗證目標、必填欄位、公式與建案名稱。不要貼完整 CSV、雲端資料或 payload。
 
-我明確授權：只有在 mapping 內所有縣市的 dry-run 全部通過、目標與公式皆正確、沒有未解決名稱，且沒有阻斷性異常時，才直接執行 apply，不必再次詢問。任一阻斷檢查失敗就停止，不得部分寫入。
+若出現「?」或編碼損壞的建案名稱，依 SKILL.md 進行有來源證據的網路研究，把可唯一確認的名稱補入內建別名 JSON；先重跑受影響縣市，再重跑完整 21 縣市 dry-run。無法唯一判定時停止，不得猜測或使用 --allow-unknown-project-names。
 
-apply 時只寫 Data!C:T，保留並驗證 A:B 與 U:Y；以雲端 A:G 去重，成功縣市才推進增量水位。不要顯示、複製或提交任何憑證內容，也不要把完整 CSV 或 payload 貼到對話。
+我明確授權：只有在同一份 city mapping、建案別名與 DATA_DIR 的 21 縣市 dry-run 全部通過，沒有未解決名稱、目標／公式錯誤或其他阻斷異常時，才直接 apply，不必再次詢問。apply 必須使用 --cities configured --skip-fetch，沿用剛驗證過的 SQLite 官方來源，不可重新下載 current ZIP；開始寫入前重新預檢全部目標，並以最新雲端資料再次去重。預檢失敗不得開始寫入。
 
-最後以 mapping 內所有縣市的表格摘要 dry-run 預計新增、apply 實際新增、精確匹配、混合規則匹配、跳過、公式狀態、錯誤與警告，並回報總新增筆數及失敗縣市。
+apply 只寫 Data!C:T，保留並驗證 A:B 和 U:Y；成功縣市才推進增量水位。若寫入期間發生 API、網路或個別縣市錯誤，立即停止後續寫入，清楚回報已成功及失敗縣市；不得聲稱跨試算表寫入具原子性。
+
+最後以 21 縣市表格摘要 dry-run 預計新增、apply 實際新增、精確匹配、混合規則匹配、跳過、公式狀態、錯誤與警告，並回報總新增筆數。
 ```
 
-注意：Google Sheets 無法讓多份不同 Spreadsheet 形成單一原子交易。即使提示詞要求「阻斷時不部分寫入」，這只能保證寫入前的全體預檢；若 apply 執行到一半才發生網路或 API 錯誤，部分縣市可能已成功。修復後直接重跑即可，雲端去重會跳過已寫入交易。
+Google Sheets 無法讓 21 份不同 Spreadsheet 形成單一原子交易。上面的授權能保證寫入前的全體預檢，但執行期錯誤仍可能發生在部分縣市已成功之後；修復後重跑會以雲端去重跳過已寫入交易。此 Skill 會更新本機 SQLite 和 Google Sheets，不包含 LINE Bot SSD SQLite 快取重新同步。
 
 ## 增量更新與本機同步
 
@@ -155,7 +131,7 @@ apply 時只寫 Data!C:T，保留並驗證 A:B 與 U:Y；以雲端 A:G 去重，
 <DATA_DIR>/processed/batch_update_state.json
 ```
 
-往後一般執行只轉換新進 SQLite 的紀錄，但仍會以各縣市雲端 `Data!A:G` 做最終去重。dry-run、失敗的 apply 與指定 `--trade-month` 都不會推進水位。
+往後一般執行只轉換新進 SQLite 的紀錄，但仍會唯讀各縣市雲端 `Data!A:G`，使用其中 C:G 做最終去重。dry-run、失敗的 apply 與指定 `--trade-month` 都不會推進水位。
 
 本機 SQLite 會隨下載與正規化流程更新；Google Sheet 是正式輸出端。若曾替換、還原或懷疑 SQLite 狀態不完整，先用 `--full-history` dry-run 稽核。
 
@@ -167,7 +143,7 @@ apply 時只寫 Data!C:T，保留並驗證 A:B 與 U:Y；以雲端 A:G 去重，
 
 ## 執行後至少檢查
 
-- mapping 內所有 Spreadsheet ID 是否正確且互不重複。
+- 內建或自訂 mapping 中所有 Spreadsheet ID 是否正確且互不重複，Service Account 是否有權限。
 - 雲端已存在與實際待新增筆數是否合理。
 - 寫入目標是否為各自的 `Data!C2:T<end>`。
 - `Data!A:B`、`Data!U:Y` 公式是否通過。

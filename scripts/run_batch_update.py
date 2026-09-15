@@ -32,6 +32,7 @@ DEFAULT_DATA_DIR = "house_price/data"
 DEFAULT_DRY_RUN_CITY_DELAY_SECONDS = 2.5
 DEFAULT_APPLY_CITY_DELAY_SECONDS = 8.0
 CONFIGURED_CITY_TOKENS = {"configured", "targets", "已設定", "設定目標"}
+BUNDLED_TARGETS_FILE = Path(__file__).resolve().parent.parent / "city-targets-top10.json"
 STATE_VERSION = 1
 PROCESSOR_VERSION = 2
 
@@ -519,19 +520,19 @@ def build_parser() -> argparse.ArgumentParser:
         "--cities",
         nargs="+",
         required=True,
-        help="City names, aliases, all, non-taipei, or configured (every city in --targets-file).",
+        help="City names, aliases, all, non-taipei, or configured (every city in the bundled or supplied target map).",
     )
     parser.add_argument("--mode", choices=["dry-run", "apply"], default="dry-run")
     parser.add_argument("--data-dir", default=DEFAULT_DATA_DIR)
     parser.add_argument(
         "--targets-file",
         default=os.environ.get("LVR_CITY_TARGETS_FILE", ""),
-        help="JSON mapping from canonical city names to independent spreadsheet IDs.",
+        help="Override the bundled 21-city map with a JSON mapping to independent spreadsheet IDs.",
     )
     parser.add_argument(
         "--spreadsheet-id",
         default=os.environ.get("LVR_VENDOR_SPREADSHEET_ID", ""),
-        help="Legacy single-city target. Multi-city runs require --targets-file.",
+        help="Legacy direct target for one city. Multi-city runs use the bundled or supplied target map.",
     )
     parser.add_argument("--workbook", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--credentials", default=None)
@@ -590,7 +591,7 @@ def resolve_targets(args: argparse.Namespace, city_names: list[str]) -> dict[str
 
     spreadsheet_id = normalize_spreadsheet_id(args.spreadsheet_id)
     if not spreadsheet_id:
-        raise ValueError("Missing --targets-file or LVR_CITY_TARGETS_FILE.")
+        raise ValueError("Missing city target mapping or --spreadsheet-id.")
     if len(city_names) != 1:
         raise ValueError("A single --spreadsheet-id is only allowed with exactly one city.")
     city = city_names[0]
@@ -600,12 +601,16 @@ def resolve_targets(args: argparse.Namespace, city_names: list[str]) -> dict[str
 def resolve_city_selection(args: argparse.Namespace) -> tuple[list[str], dict[str, CityTarget]]:
     tokens = split_city_tokens(args.cities)
     configured = [token for token in tokens if token.lower() in CONFIGURED_CITY_TOKENS]
+    if not str(args.targets_file or "").strip() and (
+        configured or not normalize_spreadsheet_id(args.spreadsheet_id)
+    ):
+        args.targets_file = str(BUNDLED_TARGETS_FILE)
     if configured:
         if len(tokens) != 1:
             raise ValueError("The configured selector cannot be combined with city names or other selectors.")
         targets_file = str(args.targets_file or "").strip()
         if not targets_file:
-            raise ValueError("The configured selector requires --targets-file or LVR_CITY_TARGETS_FILE.")
+            raise ValueError("The configured selector requires a city target mapping.")
         targets = load_city_targets(targets_file)
         if not targets:
             raise ValueError("The configured target file does not contain any cities.")
